@@ -3,6 +3,7 @@
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { useEffect, useMemo, useState } from 'react'
+import { BengaluruMap } from './BengaluruMap'
 import {
   Activity,
   AlertTriangle,
@@ -539,6 +540,18 @@ function Stations({
 }) {
   const [search, setSearch] = useState('')
   const [filter, setFilter] = useState('all')
+  const [selectedStationId, setSelectedStationId] = useState<string | null>(null)
+
+  const latestByStation = useMemo(() => {
+    const byStation = new Map<string, AirIndex>()
+    for (const item of indexes) {
+      const prev = byStation.get(item.station_id)
+      if (!prev || item.window_end_utc > prev.window_end_utc) {
+        byStation.set(item.station_id, item)
+      }
+    }
+    return byStation
+  }, [indexes])
 
   const filtered = useMemo(() => {
     return stations.filter(
@@ -550,47 +563,21 @@ function Stations({
 
   return (
     <div className="station-layout">
-      <Panel title="Station locations" className="map-panel">
-        <p className="caption">Station coordinates within Bengaluru. Select a station row to inspect its readings.</p>
-        <div className="map-canvas">
-          <div className="map-grid" />
-          {filtered.map((s) => {
-            const matching = indexes.filter((x) => x.station_id === s.id || x.station_id === s.station_id)
-            const idx = matching.length
-              ? matching.reduce((a, b) => (b.window_end_utc > a.window_end_utc ? b : a), matching[0])
-              : undefined
-            const aqiVal = idx?.aqi_value ?? null
-            const category = idx?.aqi_category ?? 'Good'
-            const lonMin = 77.30, lonMax = 77.90
-            const latMin = 12.65, latMax = 13.30
-            const leftPct = Math.min(92, Math.max(8, ((s.longitude - lonMin) / (lonMax - lonMin)) * 100))
-            const topPct = Math.min(90, Math.max(10, (1 - (s.latitude - latMin) / (latMax - latMin)) * 100))
-            return (
-              <button
-                key={s.id || s.station_id}
-                className="map-marker"
-                style={{
-                  left: `${leftPct.toFixed(1)}%`,
-                  top: `${topPct.toFixed(1)}%`,
-                  background: aqiVal === null ? '#d8d6ce' : categoryColor[category] ?? '#3E9B47',
-                }}
-                title={`${s.name}: ${idx?.aqi_category ?? 'Not computed'}`}
-              >
-                <Mono>{aqiVal ?? '—'}</Mono>
-              </button>
-            )
-          })}
-          <span className="map-label">BENGALURU · 12.97° N, 77.59° E</span>
-          <span className="map-credit">Geospatial coordinate projection · CAAQMS network</span>
-        </div>
+      <Panel title="Bengaluru area air quality map" className="map-panel">
+        <BengaluruMap
+          stations={filtered}
+          indexes={indexes}
+          selectedStationId={selectedStationId}
+          onSelectStation={setSelectedStationId}
+        />
       </Panel>
-      <Panel title="Monitoring stations" aside={<span className="tiny">{filtered.length} STATIONS</span>}>
+      <Panel title="Monitoring areas" aside={<span className="tiny">{filtered.length} AREAS</span>}>
         <label className="search">
           <Search size={15} />
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search stations"
+            placeholder="Search Bengaluru area"
           />
         </label>
         <div className="filter-row">
@@ -607,29 +594,37 @@ function Stations({
         <div className="station-list">
           {filtered.length ? (
             filtered.map((s) => {
-              const i = indexes.find((x) => x.station_id === s.id || x.station_id === s.station_id)
+              const sid = s.id || s.station_id
+              const i = latestByStation.get(sid)
+              const active = selectedStationId === sid
               return (
-                <div className="station-item" key={s.id || s.station_id}>
+                <button
+                  type="button"
+                  className={`station-item ${active ? 'station-item-active' : ''}`}
+                  key={sid}
+                  onClick={() => setSelectedStationId(active ? null : sid)}
+                >
                   <div>
                     <strong>{s.name}</strong>
                     <span className="muted">
-                      <Mono>{s.id || s.station_id}</Mono> · PM2.5, PM10
+                      <Mono>{sid}</Mono> · PM2.5, PM10
                     </span>
                   </div>
                   <div>
                     <Category name={i?.aqi_category ?? null} value={i?.aqi_value ?? null} />
                     <span className={`fresh ${s.freshness_status.toLowerCase()}`}>{s.freshness_status}</span>
                   </div>
-                </div>
+                </button>
               )
             })
           ) : (
             <div className="empty">
-              No stations match these filters.
+              No areas match these filters.
               <button
                 onClick={() => {
                   setSearch('')
                   setFilter('all')
+                  setSelectedStationId(null)
                 }}
               >
                 Clear filters
