@@ -17,6 +17,16 @@ logger = get_logger("discovery")
 BENGALURU_BBOX = "77.30,12.65,77.90,13.30"
 
 
+def _is_newer_sensor(existing: Optional[Dict[str, str]], candidate_id: str) -> bool:
+    """Prefer higher numeric OpenAQ sensor IDs when a station lists legacy + active sensors."""
+    if not existing:
+        return True
+    prev_id = str(existing.get("sensor_id", ""))
+    if candidate_id.isdigit() and prev_id.isdigit():
+        return int(candidate_id) > int(prev_id)
+    return candidate_id > prev_id
+
+
 def discover_stations(
     client: OpenAQClient,
     max_age_hours: int = 0,
@@ -70,9 +80,11 @@ def discover_stations(
                 sensor_id = str(sensor.get("id"))
 
                 if "pm25" in param_name or param_name == "pm2.5":
-                    pm_sensors["pm25"] = {"sensor_id": sensor_id, "units": "ug/m3"}
+                    if _is_newer_sensor(pm_sensors.get("pm25"), sensor_id):
+                        pm_sensors["pm25"] = {"sensor_id": sensor_id, "units": "ug/m3"}
                 elif "pm10" in param_name:
-                    pm_sensors["pm10"] = {"sensor_id": sensor_id, "units": "ug/m3"}
+                    if _is_newer_sensor(pm_sensors.get("pm10"), sensor_id):
+                        pm_sensors["pm10"] = {"sensor_id": sensor_id, "units": "ug/m3"}
 
             # Require at least one PM parameter
             if not pm_sensors:

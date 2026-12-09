@@ -4,12 +4,12 @@
 *A Near-Real-Time Air Quality and Weather Analytics Platform on Apache Hadoop, Apache Pig, and Apache Spark*
 
 [![Python](https://img.shields.io/badge/Python-3.8%2B-3776AB.svg?style=flat-square&logo=python&logoColor=white)](pyproject.toml)
-[![Apache Spark](https://img.shields.io/badge/Apache_Spark-3.5%20%7C%202.4-E25A1C.svg?style=flat-square&logo=apachespark&logoColor=white)](src/skywatch/spark/)
-[![Apache Hadoop](https://img.shields.io/badge/Apache_Hadoop-3.3%20%7C%202.7-66CCFF.svg?style=flat-square&logo=apachehadoop&logoColor=black)](src/skywatch/storage/)
-[![Apache Pig](https://img.shields.io/badge/Apache_Pig-0.18%20%7C%200.16-EE0000.svg?style=flat-square&logo=apache&logoColor=white)](pig/)
+[![Apache Spark](https://img.shields.io/badge/Apache_Spark-4.3.0%20%7C%203.2.2-E25A1C.svg?style=flat-square&logo=apachespark&logoColor=white)](src/skywatch/spark/)
+[![Apache Hadoop](https://img.shields.io/badge/Apache_Hadoop-3.4.3%20%7C%203.2.2-66CCFF.svg?style=flat-square&logo=apachehadoop&logoColor=black)](src/skywatch/storage/)
+[![Apache Pig](https://img.shields.io/badge/Apache_Pig-0.18.0-EE0000.svg?style=flat-square&logo=apache&logoColor=white)](pig/)
 [![Next.js](https://img.shields.io/badge/Next.js-15-000000.svg?style=flat-square&logo=nextdotjs&logoColor=white)](frontend/)
 [![Code Style](https://img.shields.io/badge/Code_Style-Ruff-000000.svg?style=flat-square&logo=ruff&logoColor=white)](pyproject.toml)
-[![Test Suite](https://img.shields.io/badge/Tests-119_Passed-success.svg?style=flat-square&logo=pytest&logoColor=white)](tests/)
+[![Test Suite](https://img.shields.io/badge/Tests-122_Pytest_%2B_9_UI-success.svg?style=flat-square&logo=pytest&logoColor=white)](tests/)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](LICENSE)
 
 ---
@@ -101,7 +101,7 @@ Displays dynamic citywide particulate means (PM2.5 and PM10) derived from active
 ![SkyWatch Executive Overview](docs/images/dashboard_overview.png)
 
 #### 2. Spatial CAAQMS Station Explorer
-Projects monitoring stations across Bengaluru onto an interactive bounding box projection (`[77.45, 12.83, 77.75, 13.12]`). Provides per-station telemetry freshness indicators (`Fresh` < 3h, `Stale` 3-24h, `Offline` > 24h) and sensor-level readings.
+Renders Bengaluru monitoring stations onto an interactive **MapLibre GL + Esri** basemap covering the metropolitan bounding box (`[77.30, 12.65, 77.90, 13.30]`) with a Bengaluru municipal boundary overlay, collision-free AQI pins, an area inspector card, and an automatic 2D Web Mercator raster fallback when browser WebGL2 is unavailable. Monitoring areas are sorted by live telemetry freshness (`Fresh` < 3h, `Stale` 3–24h, `Offline` > 24h) alongside computed CPCB indices.
 
 ![CAAQMS Monitoring Stations](docs/images/dashboard_stations.png)
 
@@ -145,9 +145,9 @@ flowchart LR
 
     subgraph ModernStack["Modern Profile (Production 2026)"]
         ModernEnv --> M_Java["Java 17 (Spark) & Java 8 (Pig)"]
-        ModernEnv --> M_Hadoop["Apache Hadoop 3.3.6"]
+        ModernEnv --> M_Hadoop["Apache Hadoop 3.4.3"]
         ModernEnv --> M_Pig["Apache Pig 0.18.0"]
-        ModernEnv --> M_Spark["Apache Spark 3.5.0"]
+        ModernEnv --> M_Spark["Apache Spark 4.3.0"]
     end
 
     subgraph LabStack["Lab Profile (Agreed Rollback Stack)"]
@@ -167,9 +167,9 @@ flowchart LR
 | Subsystem | Modern Profile | Lab Rollback Profile | Responsibility |
 | :--- | :--- | :--- | :--- |
 | **Language Floor** | Python 3.8+ (CI on 3.11) | Python 3.8+ (CI on 3.11) | Core pipeline, algorithms, schema validation |
-| **HDFS Storage** | Apache Hadoop 3.3.6 | Apache Hadoop 3.2.2 | Distributed partition storage and mirroring |
+| **HDFS Storage** | Apache Hadoop 3.4.3 | Apache Hadoop 3.2.2 | Distributed partition storage and mirroring |
 | **Batch ETL** | Apache Pig 0.18.0 | Apache Pig 0.18.0 | Declarative MapReduce batch cleaning and rollups |
-| **Analytics Engine** | Apache Spark 3.5.0 | Apache Spark 3.2.2 | Distributed in-memory windowing, joins, statistics |
+| **Analytics Engine** | Apache Spark 4.3.0 | Apache Spark 3.2.2 | Distributed in-memory windowing, joins, statistics |
 | **JVM Runtimes** | OpenJDK 17 (Spark) / OpenJDK 8 (Pig) | OpenJDK 8 (Unified) | Execution environment for Hadoop/Pig/Spark |
 | **File Formats** | Parquet (Snappy), CSV, JSON | Parquet, CSV, JSON | Dual analytical export and raw persistence |
 | **Serialization** | PyArrow >= 10.0.0 | PyArrow >= 10.0.0 | High-performance zero-copy columnar I/O |
@@ -185,7 +185,7 @@ flowchart LR
 ### 4.1 Ingestion & Transport Tier
 
 The ingestion subsystem queries public REST APIs and ingests observation streams into raw audit logs:
-- **Station Discovery (`src/skywatch/collector/discovery.py`):** Automatically discovers active CAAQMS monitoring stations within Bengaluru's geographical bounding box: `[77.45, 12.83, 77.75, 13.12]`.
+- **Station Discovery (`src/skywatch/collector/discovery.py`):** Automatically discovers CAAQMS monitoring stations within Bengaluru's geographical bounding box (`[77.30, 12.65, 77.90, 13.30]`) and selects the newest active `sensor_id` per PM parameter when OpenAQ lists retired alongside active sensors.
 - **OpenAQ Client v3 (`src/skywatch/collector/openaq_client.py`):** Resilient HTTP client managing per-sensor pagination, header authentication (`X-API-Key`), exponential backoff with jitter, and HTTP 429 `Retry-After` adherence.
 - **Weather Client (`src/skywatch/collector/weather_client.py`):** Ingests hourly meteorological observations (temperature, relative humidity, wind speed, precipitation) from Open-Meteo.
 - **Idempotency & Watermarking (`src/skywatch/storage/watermark.py`):** Persists per-sensor high-water mark timestamps (`data/.watermarks.json`) to guarantee zero duplicate ingestion across scheduled cron cycles.
@@ -219,7 +219,7 @@ flowchart TD
 ### 4.3 Distributed Batch ETL Tier (Apache Pig)
 
 Apache Pig executes declarative MapReduce batch transformations on Hadoop HDFS:
-- **`pig/clean_air_quality.pig`**: Filters unvalidated records, enforces physical boundaries (e.g., PM2.5 in [0, 1000] µg/m³), performs composite key deduplication, and partitions into daily event directories.
+- **`pig/clean_air_quality.pig`**: Filters unvalidated records, enforces physical boundaries (e.g., PM2.5 in [0, 1000] µg/m³), performs composite key deduplication across accumulated normalized partitions (`ingest_dt=*/*.csv`), and persists headerless tuples to clean storage.
 - **`pig/station_stats.pig`**: Groups clean readings by `(station_id, parameter, event_date)` to calculate daily counts, minimums, maximums, and arithmetic averages.
 - **`pig/hourly_rollup.pig`**: Buckets observations into hourly temporal windows (`bucket_start_utc`) across stations for downstream trend modeling.
 - **Sidecar Schema Generator (`src/skywatch/pipeline/pig_runner.py`):** Generates JSON sidecar schemas (`_schema.json`) alongside Pig's headerless CSV outputs, enabling downstream Spark jobs to read clean partitions with explicit typing.
@@ -230,7 +230,7 @@ The analytical tier processes clean partitions in distributed memory across six 
 1. **Official CPCB AQI Calculation (`src/skywatch/spark/index_job.py` & `src/skywatch/analytics_core/cpcb.py`):**
    - Implements the official Central Pollution Control Board (CPCB) linear interpolation algorithm for PM2.5 and PM10 sub-indices.
    - Enforces the mandatory 16-hour valid data completeness rule over trailing 24-hour rolling windows.
-   - Outputs explicit suppression reason codes (`INSUFFICIENT_HOURLY_DATA`, `MISSING_POLLUTANT`) when data completeness thresholds are breached.
+   - Outputs explicit suppression reason codes (`INSUFFICIENT_VALID_HOURS`) when data completeness thresholds are breached.
    - Evaluates the maximum sub-index rule to determine overall AQI category (Good, Satisfactory, Moderate, Poor, Very Poor, Severe).
 2. **Weather Correlation Analysis (`src/skywatch/spark/weather_analysis.py`):**
    - Joins hourly air quality rollups with weather observations on truncated UTC hour.
@@ -314,8 +314,8 @@ SkyWatch/
 │       └── dashboard_stations.png
 ├── frontend/                        # Next.js 15 interactive dashboard application
 │   ├── app/                         # App Router pages (/stations, /analytics, /alerts, /methodology)
-│   ├── components/                  # Live dynamic React components and UI widgets
-│   ├── lib/                         # Type-safe API client, Zod schemas, and fallback fixtures
+│   ├── components/                  # MapLibre/2D map (BengaluruMap.tsx) & dashboard widgets (skywatch.tsx)
+│   ├── lib/                         # API client, Zod schemas, map projection utilities & unit tests
 │   └── public/                      # Static web assets
 ├── output/                          # Final analytical products
 │   └── published/                   # Staged dual Parquet, CSV, and _schema.json
@@ -332,11 +332,12 @@ SkyWatch/
 │   └── station_stats.pig            # Daily station summary statistics
 ├── profiles/                        # Environment runtime profile definitions
 │   ├── lab.env                      # Agreed lab rollback profile (Hadoop 3.2.2, Pig 0.18, Spark 3.2.2)
-│   └── modern.env                   # Modern profile (Hadoop 3.3, Pig 0.18, Spark 3.5)
+│   └── modern.env                   # Modern profile (Hadoop 3.4.3, Pig 0.18, Spark 4.3.0)
 ├── scripts/                         # Automation and runner shell scripts
 │   ├── capture_screenshots.sh       # Automated headless browser screenshot capture
 │   ├── cron_collect.sh              # Scheduled cron ingestion runner with flock
 │   ├── make_synthetic.py            # Deterministic synthetic scale dataset generator
+│   ├── run_live.sh                  # End-to-end live API pipeline + Next.js launcher
 │   ├── run_pig.sh                   # Profile-aware Apache Pig launcher
 │   ├── run_spark.sh                 # Profile-aware Apache Spark launcher
 │   └── use_profile.sh               # Profile switcher and environment validator
@@ -354,6 +355,7 @@ SkyWatch/
 │   ├── fixtures/                    # Mock responses and frozen golden regression datasets
 │   ├── integration/                 # End-to-end and scale benchmark integration tests
 │   └── unit/                        # Granular unit test suites
+├── .env.example                     # Environment variable template (OPENAQ_API_KEY, flags)
 ├── pyproject.toml                   # Build system and dependency configuration
 └── README.md                        # Project documentation
 ```
@@ -378,22 +380,25 @@ tests/
 # 1. Run static linting and formatting checks
 ruff check .
 
-# 2. Run the complete test suite (119 tests)
+# 2. Run the Python test suite (122 tests)
 pytest -v
 
-# 3. Run contract compliance tests
+# 3. Run frontend map utility unit tests and TypeScript check
+(cd frontend && node --test --experimental-strip-types lib/map-utils.test.mjs && pnpm exec tsc --noEmit)
+
+# 4. Run contract compliance tests
 pytest tests/contract/ -v
 
-# 4. Run analytical numerical regression tests against golden truth datasets
+# 5. Run analytical numerical regression tests against golden truth datasets
 pytest tests/integration/test_spark_analytics.py -v
 
-# 5. Run scale benchmark verification in quick mode
+# 6. Run scale benchmark verification in quick mode
 pytest tests/integration/test_scale_benchmark.py -v
 ```
 
 ### CI/CD Automation
 
-- **`.github/workflows/ci.yml`**: Triggers on every push and pull request. Executes Ruff static analysis, environment validation, dependency installation, and the complete 119-test pytest suite on Python 3.11.
+- **`.github/workflows/ci.yml`**: Triggers on every push and pull request. Executes Ruff static analysis, secrets scanning, dependency installation, pytest coverage gate (80% core logic), and local Pig/Spark pipeline verification on Python 3.11.
 - **`.github/workflows/scheduled-collect.yml`**: Scheduled GitHub Actions runner that periodically triggers non-intrusive incremental ingestion and commits raw audit snapshots.
 
 ---
@@ -413,6 +418,10 @@ source .venv/bin/activate
 
 # Install package with development dependencies
 pip install -e ".[dev]"
+
+# Configure OpenAQ v3 API key for live ingestion
+cp .env.example .env
+# Edit .env and set OPENAQ_API_KEY=<your-openaq-api-key>
 ```
 
 ### 8.2 Profile Switching
@@ -452,7 +461,10 @@ python3 -m skywatch.cli backfill --start-date 2026-01-01 --end-date 2026-06-30
 # Run Apache Spark analytics pipeline and publish datasets
 ./scripts/run_spark.sh modern
 
-# Execute end-to-end multi-stage pipeline via unified CLI
+# Execute end-to-end live ingestion + ETL + analytics + dashboard
+./scripts/run_live.sh
+
+# Execute end-to-end offline simulation pipeline via unified CLI
 skywatch pipeline --profile modern --offline --simulate
 
 # Execute dual-profile rollback verification drill
@@ -482,7 +494,7 @@ pnpm build
 
 To maintain absolute scientific and civic integrity, SkyWatch operates under strict engineering and reporting constraints:
 1. **PM-Based Index Clarification:** SkyWatch computes sub-indices based on PM2.5 and PM10 concentrations according to official Central Pollution Control Board (CPCB) formulas. Because full National AQI mandates continuous reporting of at least three pollutants (including SO2, NO2, or CO), outputs are strictly labeled as **CPCB PM-Based Index**, never as comprehensive multi-pollutant AQI.
-2. **Completeness & Suppression:** Any 24-hour rolling window with fewer than 16 valid hourly observations is automatically suppressed with explicit reason codes (`INSUFFICIENT_HOURLY_DATA`). SkyWatch never extrapolates missing periods.
+2. **Completeness & Suppression:** Any 24-hour rolling window with fewer than 16 valid hourly observations is automatically suppressed with explicit reason codes (`INSUFFICIENT_VALID_HOURS`). SkyWatch never extrapolates missing periods.
 3. **No Causation or Forecasting Claims:** Meteorological correlations represent empirical Pearson correlation coefficients ($r$) between observations. SkyWatch makes no claims of meteorological forecasting or atmospheric dispersion causation.
 4. **Data Isolation:** All benchmark synthetic records carry `source="synthetic"` and unique `syn_*` keys under `data/synthetic/`. Synthetic data is strictly barred from published civic datasets.
 5. **Security & Zero Credentials:** No API keys, credentials, or personal data are stored in version control. External services are accessed using environment variables, and log streams undergo automated dictionary sanitization.

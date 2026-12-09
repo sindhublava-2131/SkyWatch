@@ -78,3 +78,34 @@ def test_run_pipeline_require_real_engine_fails_without_native_pig(tmp_path: Pat
     # stage 2 must fail when require_real_engine is True.
     assert summary.success is False
     assert any(s.success is False for s in summary.stages)
+
+
+def test_resolve_air_quality_input_preserves_prior_partitions_on_empty_incremental(tmp_path: Path):
+    """Empty incremental batch must not wipe earlier non-empty normalized partitions."""
+    from skywatch.pipeline.pig_runner import _resolve_input_files
+    from skywatch.pipeline.pipeline_runner import _resolve_air_quality_input
+
+    norm_dir = tmp_path / "normalized"
+    part_dir = norm_dir / "air_quality" / "ingest_dt=2026-12-09"
+    part_dir.mkdir(parents=True)
+
+    populated = part_dir / "air_quality_prev.csv"
+    populated.write_text(
+        "record_key,station_id,station_name,latitude,longitude,sensor_id,parameter,value,unit,measurement_time_utc,ingestion_time_utc,source,is_valid,reject_reason\n"
+        "k1,5548,BTM Layout,12.91,77.59,12235361,pm25,42.5,ug/m3,2026-12-09T10:00:00Z,2026-12-09T10:05:00Z,openaq,True,\n",
+        encoding="utf-8",
+    )
+    empty_latest = part_dir / "air_quality_empty.csv"
+    empty_latest.write_text(
+        "record_key,station_id,station_name,latitude,longitude,sensor_id,parameter,value,unit,measurement_time_utc,ingestion_time_utc,source,is_valid,reject_reason\n",
+        encoding="utf-8",
+    )
+
+    resolved_input = _resolve_air_quality_input(
+        norm_path=norm_dir,
+        sample_air_input=None,
+        stage1_details={"air_quality_csv": str(empty_latest)},
+    )
+    resolved_files = _resolve_input_files(str(resolved_input))
+    assert populated in resolved_files
+    assert empty_latest in resolved_files

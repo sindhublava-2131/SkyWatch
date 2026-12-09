@@ -433,7 +433,7 @@ function Overview({
               .sort((a, b) => (b.aqi_value ?? 0) - (a.aqi_value ?? 0))
               .map((i) => (
                 <div className="rank-row" key={i.station_id}>
-                  <span>{i.station_name}</span>
+                  <span className="rank-name" title={i.station_name}>{i.station_name}</span>
                   <div className="bar-track">
                     <div
                       style={{
@@ -554,12 +554,23 @@ function Stations({
   }, [indexes])
 
   const filtered = useMemo(() => {
-    return stations.filter(
-      (s) =>
-        s.name.toLowerCase().includes(search.toLowerCase()) &&
-        (filter === 'all' || s.freshness_status.toLowerCase() === filter.toLowerCase())
-    )
-  }, [stations, search, filter])
+    const freshnessRank: Record<string, number> = { fresh: 0, stale: 1, offline: 2 }
+    return stations
+      .filter(
+        (s) =>
+          s.name.toLowerCase().includes(search.toLowerCase()) &&
+          (filter === 'all' || s.freshness_status.toLowerCase() === filter.toLowerCase())
+      )
+      .sort((a, b) => {
+        const fa = freshnessRank[a.freshness_status.toLowerCase()] ?? 3
+        const fb = freshnessRank[b.freshness_status.toLowerCase()] ?? 3
+        if (fa !== fb) return fa - fb
+        const ia = latestByStation.get(a.id || a.station_id)?.aqi_value ?? null
+        const ib = latestByStation.get(b.id || b.station_id)?.aqi_value ?? null
+        if ((ia !== null) !== (ib !== null)) return ia !== null ? -1 : 1
+        return a.name.localeCompare(b.name)
+      })
+  }, [stations, search, filter, latestByStation])
 
   return (
     <div className="station-layout">
@@ -604,13 +615,13 @@ function Stations({
                   key={sid}
                   onClick={() => setSelectedStationId(active ? null : sid)}
                 >
-                  <div>
+                  <div className="station-meta">
                     <strong>{s.name}</strong>
                     <span className="muted">
                       <Mono>{sid}</Mono> · PM2.5, PM10
                     </span>
                   </div>
-                  <div>
+                  <div className="station-status">
                     <Category name={i?.aqi_category ?? null} value={i?.aqi_value ?? null} />
                     <span className={`fresh ${s.freshness_status.toLowerCase()}`}>{s.freshness_status}</span>
                   </div>
@@ -743,7 +754,7 @@ function Analytics({
       return list.map((c) => ({
         label: friendlyNames[c.weather_variable] ?? c.weather_variable,
         r: c.pearson_r !== null ? (c.pearson_r > 0 ? `+${c.pearson_r.toFixed(3)}` : c.pearson_r.toFixed(3)) : 'N/A',
-        sample: `sample_count ${c.sample_count} (${c.confidence_tier})`,
+        sample: `${c.sample_count} samples (${c.confidence_tier})`,
       }))
     }
     return []
@@ -828,7 +839,7 @@ function Analytics({
                   <CartesianGrid vertical={false} stroke="var(--border)" strokeDasharray="3 4" />
                   <XAxis
                     dataKey="hour"
-                    interval={3}
+                    interval={5}
                     tick={{ fontSize: 10, fill: 'var(--muted-text)', fontFamily: 'var(--font-mono)' }}
                     axisLine={false}
                     tickLine={false}
@@ -838,7 +849,12 @@ function Analytics({
                     axisLine={false}
                     tickLine={false}
                   />
-                  <ReferenceLine y={60} stroke="#F28C2B" strokeDasharray="4 4" label="NAAQS 24 h limit" />
+                  <ReferenceLine
+                    y={60}
+                    stroke="#F28C2B"
+                    strokeDasharray="4 4"
+                    label={{ value: 'NAAQS 24h limit (60)', position: 'insideTopRight', fill: '#A76B00', fontSize: 10 }}
+                  />
                   <Tooltip />
                   <Bar
                     dataKey="average_value"
@@ -967,7 +983,7 @@ function Alerts({
                     <td>
                       <span className={`severity ${a.severity.toLowerCase()}`}>{a.severity}</span>
                     </td>
-                    <td>{a.message}</td>
+                    <td className="cell-wrap">{a.message}</td>
                     <td>
                       <Mono>{a.metric_value !== null && a.metric_value !== undefined ? a.metric_value : '—'}</Mono>
                     </td>
@@ -1006,7 +1022,7 @@ function Alerts({
                   <td><Mono>{q.accepted_count ?? q.records_passed ?? 0}</Mono></td>
                   <td><Mono>{q.rejected_count ?? q.records_rejected ?? 0}</Mono></td>
                   <td><Mono>{q.duplicate_count ?? 0}</Mono></td>
-                  <td><small>{q.reason_counts_json && q.reason_counts_json !== '{}' ? q.reason_counts_json : 'None (100% clean)'}</small></td>
+                  <td className="cell-wrap"><small>{q.reason_counts_json && q.reason_counts_json !== '{}' ? q.reason_counts_json : 'None (100% clean)'}</small></td>
                 </tr>
               ))}
             </tbody>
@@ -1123,32 +1139,34 @@ function Methodology({ meta }: { meta: Meta }) {
             <h3>{title}</h3>
             <p>{text}</p>
             {i === 2 && (
-              <table className="breakpoints">
-                <thead>
-                  <tr>
-                    <th>Category</th>
-                    <th>PM2.5 µg/m³</th>
-                    <th>PM10 µg/m³</th>
-                    <th>Index Range</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {[
-                    ['Good', '0–30', '0–50', '0–50'],
-                    ['Satisfactory', '31–60', '51–100', '51–100'],
-                    ['Moderate', '61–90', '101–250', '101–200'],
-                    ['Poor', '91–120', '251–350', '201–300'],
-                    ['Very Poor', '121–250', '351–430', '301–400'],
-                    ['Severe', '250+', '430+', '401–500'],
-                  ].map((r) => (
-                    <tr key={r[0]}>
-                      {r.map((c, cIdx) => (
-                        <td key={`${r[0]}-${cIdx}`}>{c}</td>
-                      ))}
+              <div className="table-wrap">
+                <table className="breakpoints">
+                  <thead>
+                    <tr>
+                      <th>Category</th>
+                      <th>PM2.5 µg/m³</th>
+                      <th>PM10 µg/m³</th>
+                      <th>Index Range</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody>
+                    {[
+                      ['Good', '0–30', '0–50', '0–50'],
+                      ['Satisfactory', '31–60', '51–100', '51–100'],
+                      ['Moderate', '61–90', '101–250', '101–200'],
+                      ['Poor', '91–120', '251–350', '201–300'],
+                      ['Very Poor', '121–250', '351–430', '301–400'],
+                      ['Severe', '250+', '430+', '401–500'],
+                    ].map((r) => (
+                      <tr key={r[0]}>
+                        {r.map((c, cIdx) => (
+                          <td key={`${r[0]}-${cIdx}`}>{c}</td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             )}
             {i === 5 && (
               <div className="pipeline">

@@ -87,3 +87,29 @@ def test_discover_stations_paginates_when_page_full():
     stations = discover_stations(mock_client, output_file=None)
     assert len(stations) == 101
     assert stations[-1]["name"] == "Whitefield Outer Station"
+
+
+def test_discover_stations_prefers_newest_sensor_id_per_parameter():
+    """When OpenAQ returns legacy + active sensors for a parameter, select the newest ID."""
+    mock_client = mock.MagicMock(spec=OpenAQClient)
+    mock_client.offline = False
+    mock_client.get_locations.return_value = {
+        "results": [
+            {
+                "id": 6973,
+                "name": "Jayanagar 5th Block, Bengaluru - KSPCB",
+                "coordinates": {"latitude": 12.920984, "longitude": 77.584908},
+                "sensors": [
+                    {"id": 12235266, "parameter": {"name": "pm10"}},
+                    {"id": 20172, "parameter": {"name": "pm10"}},
+                    {"id": 12235267, "parameter": {"name": "pm25"}},
+                    {"id": 20162, "parameter": {"name": "pm25"}},
+                ],
+            }
+        ]
+    }
+
+    stations = discover_stations(mock_client, output_file=None)
+    assert len(stations) == 1
+    assert stations[0]["sensors"]["pm10"]["sensor_id"] == "12235266"
+    assert stations[0]["sensors"]["pm25"]["sensor_id"] == "12235267"
