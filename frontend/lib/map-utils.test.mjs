@@ -4,7 +4,9 @@ import {
   BENGALURU_CENTER,
   boundaryGeoJsonToSvgPaths,
   buildTileUrl,
+  computeLabeledStationIds,
   computeStationViewportBounds,
+  getTileLayerUrls,
   getVisibleTiles,
   hasWebGL2Support,
   isGpuInitializationError,
@@ -77,7 +79,7 @@ test('lngLatToWorldPixel and worldPixelToLngLat round-trip Bengaluru coordinates
 
 test('computeStationViewportBounds handles empty, single, and multiple stations', () => {
   const empty = computeStationViewportBounds([], 800, 500)
-  assert.deepEqual(empty, { center: BENGALURU_CENTER, zoom: 11.1 })
+  assert.deepEqual(empty, { center: BENGALURU_CENTER, zoom: 10.9 })
 
   const single = computeStationViewportBounds([{ longitude: 77.62, latitude: 12.93 }], 800, 500)
   assert.deepEqual(single, { center: [77.62, 12.93], zoom: 12.2 })
@@ -95,16 +97,39 @@ test('computeStationViewportBounds handles empty, single, and multiple stations'
   assert.ok(multi.zoom >= 9.5 && multi.zoom <= 12.2)
 })
 
-test('getVisibleTiles returns bounded Mercator tiles and valid CARTO URLs', () => {
+test('getVisibleTiles returns bounded Mercator tiles and keyless Esri tile URLs', () => {
   const tiles = getVisibleTiles(BENGALURU_CENTER, 11.1, 800, 500)
   assert.ok(tiles.length >= 6)
   for (const tile of tiles) {
     assert.equal(tile.z, 11)
     assert.ok(tile.x >= 0 && tile.x < Math.pow(2, 11))
     assert.ok(tile.y >= 0 && tile.y < Math.pow(2, 11))
-    assert.match(buildTileUrl(false, tile.z, tile.x, tile.y, tile.subdomain), /rastertiles\/voyager\/11\//)
-    assert.match(buildTileUrl(true, tile.z, tile.x, tile.y, tile.subdomain), /dark_all\/11\//)
+    const light = getTileLayerUrls(false, tile.z, tile.x, tile.y)
+    const dark = getTileLayerUrls(true, tile.z, tile.x, tile.y)
+    assert.match(light.baseUrl, new RegExp(`World_Light_Gray_Base/MapServer/tile/${tile.z}/${tile.y}/${tile.x}$`))
+    assert.match(light.refUrl, new RegExp(`World_Light_Gray_Reference/MapServer/tile/${tile.z}/${tile.y}/${tile.x}$`))
+    assert.match(dark.baseUrl, new RegExp(`World_Dark_Gray_Base/MapServer/tile/${tile.z}/${tile.y}/${tile.x}$`))
+    assert.match(dark.refUrl, new RegExp(`World_Dark_Gray_Reference/MapServer/tile/${tile.z}/${tile.y}/${tile.x}$`))
+    assert.equal(buildTileUrl(false, tile.z, tile.x, tile.y), light.baseUrl)
+    assert.ok(!light.baseUrl.includes('cartocdn'))
   }
+})
+
+test('computeLabeledStationIds prevents overlapping pin labels and prioritizes selected station', () => {
+  const pins = [
+    { id: 'dense-low', x: 200, y: 200, priority: 10 },
+    { id: 'dense-high', x: 215, y: 205, priority: 120 },
+    { id: 'far-away', x: 450, y: 320, priority: 10 },
+  ]
+  const selectedNone = computeLabeledStationIds(pins, null)
+  assert.equal(selectedNone.has('dense-high'), true)
+  assert.equal(selectedNone.has('dense-low'), false)
+  assert.equal(selectedNone.has('far-away'), true)
+
+  const selectedLow = computeLabeledStationIds(pins, 'dense-low')
+  assert.equal(selectedLow.has('dense-low'), true)
+  assert.equal(selectedLow.has('dense-high'), false)
+  assert.equal(selectedLow.has('far-away'), true)
 })
 
 test('boundaryGeoJsonToSvgPaths renders Polygon and MultiPolygon features', () => {
@@ -152,5 +177,6 @@ test('boundaryGeoJsonToSvgPaths renders Polygon and MultiPolygon features', () =
 
 test('shortAreaName formats Bengaluru station names', () => {
   assert.equal(shortAreaName('BTM Layout, Bengaluru - CPCB'), 'BTM Layout')
-  assert.equal(shortAreaName('Peenya - KSPCB'), 'Peenya')
+  assert.equal(shortAreaName('Shivapura_Peenya, Bengaluru - KSPCB'), 'Shivapura Peenya')
+  assert.equal(shortAreaName('SIPCOT Phase-1, Hosur - TNPCB'), 'SIPCOT Phase-1')
 })

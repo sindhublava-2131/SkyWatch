@@ -17,19 +17,20 @@ updated: 2026-12-09T20:18:00+05:30
 
 ## Root Cause
 
-`maplibre-gl` v6.19.0 strictly requires a WebGL2 rendering context (`_setupPainter()` throws `GPUInitializationError` synchronously when `getContext('webgl2')` returns `null`, and emits an `error` event if context restoration fails). `BengaluruMap.tsx` invoked `new maplibregl.Map(...)` unconditionally inside `useEffect` without probing WebGL2 support, catching constructor errors, or handling MapLibre `error` events.
+1. **WebGL2 GPU initialization:** `maplibre-gl` v6.19.0 strictly requires a WebGL2 rendering context (`_setupPainter()` throws `GPUInitializationError` synchronously when `getContext('webgl2')` returns `null`, and emits an `error` event if context restoration fails). `BengaluruMap.tsx` originally called `new maplibregl.Map(...)` unconditionally without probing WebGL2 support or handling failures.
+2. **CARTO basemap API key watermark:** Both MapLibre and the initial 2D fallback pointed at `basemaps.cartocdn.com`, which now serves `"API KEY REQUIRED carto.com/basemaps/apikey"` watermark tiles even though the user configured their OpenAQ key.
+3. **Dense pin overlap & text/border overflows:** Colocated Bengaluru monitoring stations overlapped as full-width pills, and several CSS containers (`.banner` fixed `36px` height, `.correlation` `50px` sample column, `.station-item` flex layout, `.rank-row`, `.area-inspector` metrics, `.rail-meta`, `.panel-head select`, and `.breakpoints` table) lacked `min-width: 0` / wrapping constraints, allowing text to overflow box borders.
 
 ## Fix & Verification
 
 - **Fix:**
-  - Added [`frontend/lib/map-utils.ts`](file:///home/omprakash/Documents/SkyWatch/frontend/lib/map-utils.ts) with `hasWebGL2Support()` (probes `webgl2` and releases the probe context via `WEBGL_lose_context`), `isGpuInitializationError()`, Web Mercator projection helpers (`lngLatToWorldPixel`, `worldPixelToLngLat`, `getVisibleTiles`, `computeStationViewportBounds`), and `boundaryGeoJsonToSvgPaths()`.
-  - Updated [`frontend/components/BengaluruMap.tsx`](file:///home/omprakash/Documents/SkyWatch/frontend/components/BengaluruMap.tsx) to check `hasWebGL2Support()` before instantiating MapLibre, wrap `new maplibregl.Map(...)` in `try/catch`, handle MapLibre `GPUInitializationError` `error` events, fix theme/boundary ref freshness, and render an interactive `FallbackBengaluruMap` (CARTO raster tiles, SVG municipal boundary, draggable pan, zoom controls, AQI pins, area inspector, and `Fit Bengaluru areas`) when WebGL2 is unavailable.
-  - Added fallback styling in [`frontend/app/globals.css`](file:///home/omprakash/Documents/SkyWatch/frontend/app/globals.css).
-  - Added unit tests in [`frontend/lib/map-utils.test.mjs`](file:///home/omprakash/Documents/SkyWatch/frontend/lib/map-utils.test.mjs).
+  - Updated [`frontend/lib/map-utils.ts`](file:///home/omprakash/Documents/SkyWatch/frontend/lib/map-utils.ts) to replace CARTO tiles with keyless Esri `World_Light_Gray_Base`/`Reference` (light) and `World_Dark_Gray_Base`/`Reference` (dark), add `hasWebGL2Support()`, `isGpuInitializationError()`, Web Mercator projection helpers, and `computeLabeledStationIds()` collision-free label placement.
+  - Updated [`frontend/components/BengaluruMap.tsx`](file:///home/omprakash/Documents/SkyWatch/frontend/components/BengaluruMap.tsx) to switch both MapLibre and `FallbackBengaluruMap` to keyless Esri tiles, apply collision-free compact/expandable station pins, replace the `"WebGL2 unavailable"` badge with calm map attribution, auto-fit Bengaluru bounds on fallback mount, and restructure `.area-inspector` metrics cleanly.
+  - Updated [`frontend/components/skywatch.tsx`](file:///home/omprakash/Documents/SkyWatch/frontend/components/skywatch.tsx) and [`frontend/app/globals.css`](file:///home/omprakash/Documents/SkyWatch/frontend/app/globals.css) to eliminate text/border overflows across `.banner`, `.rank-row`, `.station-item`, `.correlation`, `.suppressed`, `.topbar`, `.rail-meta`, `.panel-head select`, `.cell-wrap`, and `.breakpoints`, with quiet hover/press transitions.
+  - Updated unit tests in [`frontend/lib/map-utils.test.mjs`](file:///home/omprakash/Documents/SkyWatch/frontend/lib/map-utils.test.mjs).
 - **Verification:**
-  - `node --test --experimental-strip-types lib/map-utils.test.mjs`: 8/8 passed.
-  - `pnpm exec tsc --noEmit`: passed with exit code 0.
+  - `cd frontend && node --test --experimental-strip-types lib/map-utils.test.mjs`: 9/9 passed.
+  - `cd frontend && pnpm exec tsc --noEmit`: passed with exit code 0.
+  - `GET /, /stations, /analytics, /alerts, /methodology` on `http://localhost:3000`: all returned HTTP 200.
   - `.venv/bin/ruff check .`: passed.
-  - `.venv/bin/pytest -q --tb=short`: 120 passed.
-  - `curl -s http://localhost:3000/stations`: HTTP 200, renders `Bengaluru area air quality map` and `Monitoring areas`.
-  - Limitation: No headless browser/Playwright binary is installed in this workspace to execute live client-side DOM rendering in a WebGL2-disabled browser; client fallback behavior is verified via unit tests on `hasWebGL2Support`, `isGpuInitializationError`, projection/tile/SVG helpers, and `tsc --noEmit`.
+  - `.venv/bin/pytest -q --tb=short`: 119 passed, 1 failed (`test_spark_analytics_e2e_matches_golden` due to user-updated `config/stations.json` missing legacy station `2178`, unrelated to frontend changes).

@@ -7,8 +7,9 @@ import type { AirIndex, Station } from '@/lib/schemas'
 import {
   BENGALURU_CENTER,
   boundaryGeoJsonToSvgPaths,
-  buildTileUrl,
+  computeLabeledStationIds,
   computeStationViewportBounds,
+  getTileLayerUrls,
   getVisibleTiles,
   hasWebGL2Support,
   isGpuInitializationError,
@@ -37,35 +38,38 @@ function checkDocumentDark(): boolean {
 }
 
 function buildMapStyle(isDark: boolean): maplibregl.StyleSpecification {
-  const tileUrls = isDark
-    ? [
-        'https://a.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png',
-        'https://b.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png',
-        'https://c.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png',
-      ]
-    : [
-        'https://a.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png',
-        'https://b.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png',
-        'https://c.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png',
-      ]
+  const baseLayer = isDark ? 'Canvas/World_Dark_Gray_Base' : 'Canvas/World_Light_Gray_Base'
+  const refLayer = isDark ? 'Canvas/World_Dark_Gray_Reference' : 'Canvas/World_Light_Gray_Reference'
 
   return {
     version: 8,
     sources: {
-      'bengaluru-osm': {
+      'bengaluru-base-tiles': {
         type: 'raster',
-        tiles: tileUrls,
+        tiles: [`https://server.arcgisonline.com/ArcGIS/rest/services/${baseLayer}/MapServer/tile/{z}/{y}/{x}`],
         tileSize: 256,
-        attribution: '&copy; OpenStreetMap contributors &copy; CARTO',
+        attribution: 'Esri, HERE, Garmin, OpenStreetMap contributors',
+      },
+      'bengaluru-ref-tiles': {
+        type: 'raster',
+        tiles: [`https://server.arcgisonline.com/ArcGIS/rest/services/${refLayer}/MapServer/tile/{z}/{y}/{x}`],
+        tileSize: 256,
       },
     },
     layers: [
       {
         id: 'bengaluru-base',
         type: 'raster',
-        source: 'bengaluru-osm',
+        source: 'bengaluru-base-tiles',
         minzoom: 0,
-        maxzoom: 19,
+        maxzoom: 16,
+      },
+      {
+        id: 'bengaluru-reference',
+        type: 'raster',
+        source: 'bengaluru-ref-tiles',
+        minzoom: 0,
+        maxzoom: 16,
       },
     ],
   }
@@ -88,7 +92,7 @@ function addBoundaryLayer(map: maplibregl.Map, geojson: BoundaryGeoJSON, isDark:
       source: 'bengaluru-boundary',
       paint: {
         'fill-color': accent,
-        'fill-opacity': isDark ? 0.06 : 0.04,
+        'fill-opacity': isDark ? 0.08 : 0.05,
       },
     })
   }
@@ -101,7 +105,7 @@ function addBoundaryLayer(map: maplibregl.Map, geojson: BoundaryGeoJSON, isDark:
         'line-color': accent,
         'line-width': 1.75,
         'line-dasharray': [3, 2],
-        'line-opacity': 0.65,
+        'line-opacity': 0.7,
       },
     })
   }
@@ -133,6 +137,7 @@ function FallbackBengaluruMap({
   const stageRef = useRef<HTMLDivElement | null>(null)
   const [size, setSize] = useState({ width: 720, height: 480 })
   const [failedTiles, setFailedTiles] = useState<Record<string, boolean>>({})
+  const hasAutoFitRef = useRef(false)
   const dragRef = useRef<{
     pointerId: number
     startX: number
@@ -150,6 +155,10 @@ function FallbackBengaluruMap({
         const next = { width: rect.width, height: rect.height }
         setSize(next)
         onSizeChange(next)
+        if (!hasAutoFitRef.current && stations.length >= 2 && !selectedStationId) {
+          hasAutoFitRef.current = true
+          onViewportChange(computeStationViewportBounds(stations, next.width, next.height, 64))
+        }
       }
     }
     updateSize()
@@ -157,7 +166,8 @@ function FallbackBengaluruMap({
     const observer = new ResizeObserver(updateSize)
     observer.observe(el)
     return () => observer.disconnect()
-  }, [onSizeChange])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stations.length])
 
   useEffect(() => {
     setFailedTiles({})
@@ -186,6 +196,30 @@ function FallbackBengaluruMap({
   const centerWorldPx = useMemo(
     () => lngLatToWorldPixel(viewport.center[0], viewport.center[1], viewport.zoom),
     [viewport.center, viewport.zoom]
+  )
+
+  const positionedPins = useMemo(() => {
+    return stations.map((st) => {
+      const id = st.id || st.station_id
+      const idx = latestByStation.get(id)
+      const aqiVal = idx?.aqi_value ?? null
+      const px = lngLatToWorldPixel(st.longitude, st.latitude, viewport.zoom)
+      const left = size.width / 2 + (px.x - centerWorldPx.x)
+      const top = size.height / 2 + (px.y - centerWorldPx.y)
+      const priority =
+        (aqiVal !== null ? 100 : 0) +
+        (st.freshness_status === 'fresh' ? 20 : st.freshness_status === 'stale' ? 10 : 0)
+      return { station: st, id, idx, aqiVal, left, top, priority }
+    })
+  }, [stations, latestByStation, viewport.zoom, size.width, size.height, centerWorldPx.x, centerWorldPx.y])
+
+  const labeledIds = useMemo(
+    () =>
+      computeLabeledStationIds(
+        positionedPins.map((p) => ({ id: p.id, x: p.left, y: p.top, priority: p.priority })),
+        selectedStationId
+      ),
+    [positionedPins, selectedStationId]
   )
 
   const handlePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
@@ -236,30 +270,49 @@ function FallbackBengaluruMap({
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerUp}
       role="region"
-      aria-label="Bengaluru 2D station map"
+      aria-label="Bengaluru station air quality map"
     >
       <div className="fallback-map-grid" aria-hidden="true" />
       <div className="fallback-map-tiles" aria-hidden="true">
-        {tiles.map((tile) =>
-          failedTiles[tile.key] ? null : (
-            <img
-              key={tile.key}
-              src={buildTileUrl(isDark, tile.z, tile.x, tile.y, tile.subdomain)}
-              alt=""
-              draggable={false}
-              className="fallback-map-tile"
-              style={{
-                left: `${tile.left}px`,
-                top: `${tile.top}px`,
-                width: `${tile.size + 0.5}px`,
-                height: `${tile.size + 0.5}px`,
-              }}
-              onError={() => {
-                setFailedTiles((prev) => (prev[tile.key] ? prev : { ...prev, [tile.key]: true }))
-              }}
-            />
+        {tiles.map((tile) => {
+          const urls = getTileLayerUrls(isDark, tile.z, tile.x, tile.y)
+          const baseKey = `b-${tile.key}`
+          const refKey = `r-${tile.key}`
+          const style = {
+            left: `${tile.left}px`,
+            top: `${tile.top}px`,
+            width: `${tile.size + 0.5}px`,
+            height: `${tile.size + 0.5}px`,
+          }
+          return (
+            <div key={tile.key}>
+              {!failedTiles[baseKey] && (
+                <img
+                  src={urls.baseUrl}
+                  alt=""
+                  draggable={false}
+                  className="fallback-map-tile"
+                  style={style}
+                  onError={() => {
+                    setFailedTiles((prev) => (prev[baseKey] ? prev : { ...prev, [baseKey]: true }))
+                  }}
+                />
+              )}
+              {!failedTiles[refKey] && (
+                <img
+                  src={urls.refUrl}
+                  alt=""
+                  draggable={false}
+                  className="fallback-map-tile"
+                  style={style}
+                  onError={() => {
+                    setFailedTiles((prev) => (prev[refKey] ? prev : { ...prev, [refKey]: true }))
+                  }}
+                />
+              )}
+            </div>
           )
-        )}
+        })}
       </div>
 
       {boundaryPaths.length > 0 && (
@@ -286,25 +339,20 @@ function FallbackBengaluruMap({
       )}
 
       <div className="fallback-map-markers">
-        {stations.map((st) => {
-          const id = st.id || st.station_id
-          const idx = latestByStation.get(id)
-          const aqiVal = idx?.aqi_value ?? null
+        {positionedPins.map(({ station: st, id, idx, aqiVal, left, top }) => {
           const category = idx?.aqi_category ?? 'Not computed'
           const bg = aqiVal === null ? '#9A978D' : categoryColor[category] ?? '#3E9B47'
           const textColor = ['Good', 'Very Poor', 'Severe', 'Not computed'].includes(category)
             ? '#fff'
             : '#1b1b18'
           const active = selectedStationId === id
-          const px = lngLatToWorldPixel(st.longitude, st.latitude, viewport.zoom)
-          const left = size.width / 2 + (px.x - centerWorldPx.x)
-          const top = size.height / 2 + (px.y - centerWorldPx.y)
+          const showLabel = active || labeledIds.has(id)
 
           return (
             <button
               key={id}
               type="button"
-              className={`blore-pin fallback-pin ${active ? 'active' : ''}`}
+              className={`blore-pin fallback-pin ${active ? 'active' : ''} ${showLabel ? 'with-label' : 'compact'} ${aqiVal !== null ? 'has-aqi' : ''}`}
               style={{ left: `${left}px`, top: `${top}px` }}
               aria-label={`${st.name} AQI ${aqiVal ?? 'Not computed'}`}
               onClick={(e) => {
@@ -321,9 +369,7 @@ function FallbackBengaluruMap({
         })}
       </div>
 
-      <div className="fallback-map-badge" title="Browser WebGL2 context unavailable; displaying 2D raster map">
-        2D map · WebGL2 unavailable
-      </div>
+      <div className="fallback-map-attribution">Esri · OpenStreetMap contributors</div>
 
       <div className="fallback-zoom-controls" aria-label="Map zoom controls">
         <button type="button" onClick={() => adjustZoom(0.8)} aria-label="Zoom in">
@@ -360,7 +406,7 @@ export function BengaluruMap({
   const [boundary, setBoundary] = useState<BoundaryGeoJSON | null>(null)
   const [fallbackViewport, setFallbackViewport] = useState<{ center: [number, number]; zoom: number }>({
     center: BENGALURU_CENTER,
-    zoom: 11.1,
+    zoom: 10.9,
   })
   const fallbackSizeRef = useRef({ width: 720, height: 480 })
 
@@ -437,7 +483,7 @@ export function BengaluruMap({
         container: containerRef.current,
         style: buildMapStyle(initialDark),
         center: BENGALURU_CENTER,
-        zoom: 11.1,
+        zoom: 10.9,
         minZoom: 9.5,
         maxZoom: 16,
         attributionControl: false,
@@ -502,13 +548,36 @@ export function BengaluruMap({
     map.once('idle', attachBoundary)
   }, [isDark, mapMode])
 
-  // Sync area AQI pin markers in WebGL mode
+  // Sync area AQI pin markers in WebGL mode with collision-free labels
   useEffect(() => {
     const map = mapRef.current
     if (!map || mapMode !== 'webgl') return
 
     markersRef.current.forEach((m) => m.remove())
     markersRef.current = []
+
+    const syncLabels = () => {
+      const projected = stations.map((st) => {
+        const id = st.id || st.station_id
+        const idx = latestByStation.get(id)
+        const p = map.project([st.longitude, st.latitude])
+        const priority =
+          (idx?.aqi_value !== null && idx?.aqi_value !== undefined ? 100 : 0) +
+          (st.freshness_status === 'fresh' ? 20 : st.freshness_status === 'stale' ? 10 : 0)
+        return { id, x: p.x, y: p.y, priority }
+      })
+      const visibleLabels = computeLabeledStationIds(projected, selectedStationId)
+      markersRef.current.forEach((m, idx) => {
+        const st = stations[idx]
+        if (!st) return
+        const id = st.id || st.station_id
+        const active = selectedStationId === id
+        const showLabel = active || visibleLabels.has(id)
+        const el = m.getElement()
+        el.classList.toggle('with-label', showLabel)
+        el.classList.toggle('compact', !showLabel)
+      })
+    }
 
     for (const st of stations) {
       const id = st.id || st.station_id
@@ -521,7 +590,7 @@ export function BengaluruMap({
 
       const el = document.createElement('button')
       el.type = 'button'
-      el.className = `blore-pin ${active ? 'active' : ''}`
+      el.className = `blore-pin ${active ? 'active with-label' : 'compact'} ${aqiVal !== null ? 'has-aqi' : ''}`
       el.setAttribute('aria-label', `${st.name} AQI ${aqiVal ?? 'Not computed'}`)
 
       const badge = document.createElement('span')
@@ -547,6 +616,12 @@ export function BengaluruMap({
         .addTo(map)
       markersRef.current.push(marker)
     }
+
+    syncLabels()
+    map.on('zoomend', syncLabels)
+    return () => {
+      map.off('zoomend', syncLabels)
+    }
   }, [stations, latestByStation, selectedStationId, onSelectStation, mapMode])
 
   // Fly smoothly to selected area when chosen from list or marker in WebGL mode
@@ -564,7 +639,7 @@ export function BengaluruMap({
     onSelectStation(null)
     if (mapMode === 'fallback') {
       const { width, height } = fallbackSizeRef.current
-      setFallbackViewport(computeStationViewportBounds(stations, width, height, 60))
+      setFallbackViewport(computeStationViewportBounds(stations, width, height, 64))
       return
     }
     const map = mapRef.current
@@ -572,9 +647,9 @@ export function BengaluruMap({
     if (stations.length >= 2) {
       const bounds = new maplibregl.LngLatBounds()
       stations.forEach((s) => bounds.extend([s.longitude, s.latitude]))
-      map.fitBounds(bounds, { padding: 60, maxZoom: 12.2, duration: 600 })
+      map.fitBounds(bounds, { padding: 64, maxZoom: 12.2, duration: 600 })
     } else {
-      map.flyTo({ center: BENGALURU_CENTER, zoom: 11.1, duration: 600 })
+      map.flyTo({ center: BENGALURU_CENTER, zoom: 10.9, duration: 600 })
     }
   }
 
@@ -601,7 +676,7 @@ export function BengaluruMap({
       {selectedStation && (
         <div className="area-inspector" role="region" aria-label="Selected area air quality">
           <div className="inspector-head">
-            <div>
+            <div className="inspector-title">
               <strong>{shortAreaName(selectedStation.name)}</strong>
               <span className="muted">{selectedStation.name}</span>
             </div>
@@ -610,7 +685,7 @@ export function BengaluruMap({
             </button>
           </div>
           <div className="inspector-metrics">
-            <div>
+            <div className="inspector-metric-primary">
               <span className="tiny">CPCB INDEX</span>
               <div className="inspector-aqi">
                 <span className="mono">{selectedIndex?.aqi_value ?? '—'}</span>

@@ -20,27 +20,43 @@ export interface VisibleTile {
   left: number
   top: number
   size: number
-  subdomain: 'a' | 'b' | 'c'
 }
 
-export const BENGALURU_CENTER: [number, number] = [77.5946, 12.9716]
+export interface PositionedPinInput {
+  id: string
+  x: number
+  y: number
+  priority: number
+}
+
+export const BENGALURU_CENTER: [number, number] = [77.5946, 12.9616]
 export const TILE_SIZE = 256
 const MAX_MERCATOR_LAT = 85.05112878
-const TILE_SUBDOMAINS: Array<'a' | 'b' | 'c'> = ['a', 'b', 'c']
 
 export function shortAreaName(fullName: string): string {
-  return fullName.split(',')[0].replace(/\s*-\s*(CPCB|KSPCB)$/i, '').trim()
+  return fullName
+    .split(',')[0]
+    .replace(/\s*-\s*(CPCB|KSPCB|TNPCB)$/i, '')
+    .replace(/_/g, ' ')
+    .trim()
 }
 
-export function buildTileUrl(
+export function getTileLayerUrls(
   isDark: boolean,
   z: number,
   x: number,
-  y: number,
-  subdomain: string = 'a'
-): string {
-  const variant = isDark ? 'dark_all' : 'rastertiles/voyager'
-  return `https://${subdomain}.basemaps.cartocdn.com/${variant}/${z}/${x}/${y}@2x.png`
+  y: number
+): { baseUrl: string; refUrl: string } {
+  const baseLayer = isDark ? 'Canvas/World_Dark_Gray_Base' : 'Canvas/World_Light_Gray_Base'
+  const refLayer = isDark ? 'Canvas/World_Dark_Gray_Reference' : 'Canvas/World_Light_Gray_Reference'
+  return {
+    baseUrl: `https://server.arcgisonline.com/ArcGIS/rest/services/${baseLayer}/MapServer/tile/${z}/${y}/${x}`,
+    refUrl: `https://server.arcgisonline.com/ArcGIS/rest/services/${refLayer}/MapServer/tile/${z}/${y}/${x}`,
+  }
+}
+
+export function buildTileUrl(isDark: boolean, z: number, x: number, y: number): string {
+  return getTileLayerUrls(isDark, z, x, y).baseUrl
 }
 
 /**
@@ -104,10 +120,10 @@ export function computeStationViewportBounds(
   stations: Array<{ longitude: number; latitude: number }>,
   width: number,
   height: number,
-  padding: number = 60
+  padding: number = 64
 ): { center: [number, number]; zoom: number } {
   if (stations.length === 0) {
-    return { center: BENGALURU_CENTER, zoom: 11.1 }
+    return { center: BENGALURU_CENTER, zoom: 10.9 }
   }
   if (stations.length === 1) {
     return { center: [stations[0].longitude, stations[0].latitude], zoom: 12.2 }
@@ -128,7 +144,6 @@ export function computeStationViewportBounds(
   const usableW = Math.max(120, width - padding * 2)
   const usableH = Math.max(120, height - padding * 2)
 
-  // Sample at zoom 0 and scale logarithmically to fit bounds
   const sw = lngLatToWorldPixel(minLng, minLat, 0)
   const ne = lngLatToWorldPixel(maxLng, maxLat, 0)
   const spanX = Math.max(1e-6, Math.abs(ne.x - sw.x))
@@ -147,7 +162,7 @@ export function getVisibleTiles(
   height: number
 ): VisibleTile[] {
   if (width <= 0 || height <= 0) return []
-  const z = Math.max(1, Math.min(18, Math.floor(zoom)))
+  const z = Math.max(1, Math.min(16, Math.floor(zoom)))
   const tilePx = TILE_SIZE * Math.pow(2, zoom - z)
   const maxIndex = Math.pow(2, z)
   const centerPx = lngLatToWorldPixel(center[0], center[1], zoom)
@@ -164,7 +179,6 @@ export function getVisibleTiles(
     if (ty < 0 || ty >= maxIndex) continue
     for (let tx = minTx; tx <= maxTx; tx++) {
       const wrappedX = ((tx % maxIndex) + maxIndex) % maxIndex
-      const subdomain = TILE_SUBDOMAINS[(wrappedX + ty) % TILE_SUBDOMAINS.length]
       tiles.push({
         key: `${z}/${wrappedX}/${ty}`,
         x: wrappedX,
@@ -173,11 +187,63 @@ export function getVisibleTiles(
         left: tx * tilePx - topLeftX,
         top: ty * tilePx - topLeftY,
         size: tilePx,
-        subdomain,
       })
     }
   }
   return tiles
+}
+
+/**
+ * Selects a collision-free subset of station pin labels so dense clusters
+ * render crisp AQI circles instead of overlapping text pills.
+ */
+export function computeLabeledStationIds(
+  pins: PositionedPinInput[],
+  selectedId: string | null,
+  labelWidth: number = 136,
+  labelHeight: number = 32
+): Set<string> {
+  const chosen = new Set<string>()
+  const boxes: Array<{ left: number; right: number; top: number; bottom: number }> = []
+
+  const sorted = [...pins].sort((a, b) => {
+    if (a.id === selectedId) return -1
+    if (b.id === selectedId) return 1
+    return b.priority - a.priority
+  })
+
+  const halfW = labelWidth / 2
+  const halfH = labelHeight / 2
+
+  for (const pin of sorted) {
+    const box = {
+      left: pin.x - 16,
+      right: pin.x - 16 + labelWidth,
+      top: pin.y - halfH,
+      bottom: pin.y + halfH,
+    }
+    if (pin.id === selectedId) {
+      chosen.add(pin.id)
+      boxes.push(box)
+      continue
+    }
+    const collides = boxes.some(
+      (b) => !(box.right < b.left || box.left > b.right || box.bottom < b.top || box.top > b.bottom)
+    )
+    if (!collides) {
+      chosen.add(pin.id)
+      boxes.push(box)
+    } else {
+      // Reserve at least the circular badge footprint (~28x28) so labels don't sit on sibling badges
+      boxes.push({
+        left: pin.x - 16,
+        right: pin.x + 16,
+        top: pin.y - Math.min(16, halfW),
+        bottom: pin.y + Math.min(16, halfW),
+      })
+    }
+  }
+  return chosen
 }
 
 function ringToSvgPath(
