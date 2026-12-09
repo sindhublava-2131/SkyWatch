@@ -191,14 +191,20 @@ def run_pipeline(
 
         try:
             logger.info("[STAGE 2/4] Starting Apache Pig Data Cleansing...")
-            # Resolve Pig input file
+            # Resolve Pig input file: prefer newly ingested live file, else newest normalized CSV
             pig_input: Optional[Path] = None
             if sample_air_input and Path(sample_air_input).is_file():
                 pig_input = Path(sample_air_input)
+            elif stage1_details.get("air_quality_csv") and Path(stage1_details["air_quality_csv"]).is_file():
+                pig_input = Path(stage1_details["air_quality_csv"])
             else:
                 air_norm_dir = norm_path / "air_quality"
                 if air_norm_dir.is_dir():
-                    candidates = list(air_norm_dir.glob("**/*.csv"))
+                    candidates = sorted(
+                        air_norm_dir.glob("**/*.csv"),
+                        key=lambda p: p.stat().st_mtime,
+                        reverse=True,
+                    )
                     if candidates:
                         pig_input = candidates[0]
 
@@ -276,14 +282,20 @@ def run_pipeline(
 
         try:
             logger.info("[STAGE 3/4] Starting Apache Spark Analytics and CPCB Indexing...")
-            # Resolve weather input
+            # Resolve weather input: prefer newly ingested live file, else newest normalized CSV
             weather_input: Optional[Path] = None
             if sample_weather_input and Path(sample_weather_input).is_file():
                 weather_input = Path(sample_weather_input)
+            elif stage1_details.get("weather_csv") and Path(stage1_details["weather_csv"]).is_file():
+                weather_input = Path(stage1_details["weather_csv"])
             else:
                 weather_norm_dir = norm_path / "weather"
                 if weather_norm_dir.is_dir():
-                    candidates = list(weather_norm_dir.glob("**/*.csv"))
+                    candidates = sorted(
+                        weather_norm_dir.glob("**/*.csv"),
+                        key=lambda p: p.stat().st_mtime,
+                        reverse=True,
+                    )
                     if candidates:
                         weather_input = candidates[0]
 
@@ -353,12 +365,15 @@ def run_pipeline(
 
         try:
             logger.info("[STAGE 4/4] Starting Static API Lake Export...")
+            from skywatch.pipeline.spark_runner import _load_clean_air_records
+            clean_records_for_api = _load_clean_air_records(clean_path) if clean_path.exists() else None
             api_dir = export_static_api_endpoints(
                 base_output_dir=pub_path,
                 run_id=active_run_id,
                 profile_name=active_profile.profile_name,
                 engine_name=stage3_engine if "STANDALONE" in stage3_engine else "APACHE_SPARK",
                 generated_at_utc=start_ts,
+                clean_records=clean_records_for_api,
                 stations_file=stations_file,
             )
 

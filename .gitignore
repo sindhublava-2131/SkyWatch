@@ -74,3 +74,17 @@ output/
 # Graphicle local engine
 .graphicle/
 
+# Academic project report paper
+SkyWatch_BD_Project_Report.pdf
+SkyWatch_BD_Project_Report.tex
+SkyWatch_BD_Project_Report.docx
+*BD_Project_Report.pdf
+*BD Project Report.pdf
+report_assets/
+*.aux
+*.toc
+*.lof
+*.lot
+*.out
+
+

@@ -13,81 +13,98 @@ from skywatch.pipeline.logging import get_logger
 
 logger = get_logger("discovery")
 
-# Bengaluru bounding box: [min_lon, min_lat, max_lon, max_lat]
-BENGALURU_BBOX = "77.45,12.83,77.75,13.12"
+# Wider Bengaluru metropolitan bounding box: [min_lon, min_lat, max_lon, max_lat]
+BENGALURU_BBOX = "77.30,12.65,77.90,13.30"
 
 
 def discover_stations(
     client: OpenAQClient,
-    max_age_hours: int = 72,
+    max_age_hours: int = 0,
     output_file: Optional[str] = "config/stations.json",
 ) -> List[Dict[str, Any]]:
     """Discover active air quality stations in Bengaluru with PM2.5 or PM10 sensors.
 
-    Filters stations by coordinates, PM parameter availability, and recent activity timestamp.
-    Atomically writes output to config/stations.json if specified.
+    Paginates across OpenAQ /v3/locations, filters by PM parameter availability and
+    optional recency threshold, and atomically writes config/stations.json.
     """
     logger.info(f"Discovering stations in Bengaluru bbox: {BENGALURU_BBOX}")
-    payload = client.get_locations(bbox=BENGALURU_BBOX, limit=100)
-    raw_locations = payload.get("results", [])
-
     discovered: List[Dict[str, Any]] = []
+    seen_ids: set = set()
     now_utc = datetime.now(timezone.utc)
+    page = 1
 
-    for loc in raw_locations:
-        if loc.get("id") is None:
-            continue
-        loc_id = str(loc.get("id"))
-        name = loc.get("name", "Unknown Station")
-        coords = loc.get("coordinates") or {}
-        lat = coords.get("latitude")
-        lon = coords.get("longitude")
+    while page <= 10:
+        if page == 1:
+            payload = client.get_locations(bbox=BENGALURU_BBOX, limit=100)
+        else:
+            payload = client.get_locations(bbox=BENGALURU_BBOX, limit=100, page=page)
 
-        if lat is None or lon is None:
-            continue
+        raw_locations = payload.get("results", [])
+        if not raw_locations:
+            break
 
-        # Extract PM sensors
-        pm_sensors: Dict[str, Dict[str, str]] = {}
-        for sensor in loc.get("sensors", []):
-            if sensor.get("id") is None:
+        for loc in raw_locations:
+            if loc.get("id") is None:
                 continue
-            sensor_name = (sensor.get("name") or "").lower()
-            param_obj = sensor.get("parameter") or {}
-            param_name = (param_obj.get("name") or sensor_name).lower()
-            sensor_id = str(sensor.get("id"))
+            loc_id = str(loc.get("id"))
+            if loc_id in seen_ids:
+                continue
+            seen_ids.add(loc_id)
 
-            if "pm25" in param_name or param_name == "pm2.5":
-                pm_sensors["pm25"] = {"sensor_id": sensor_id, "units": "ug/m3"}
-            elif "pm10" in param_name:
-                pm_sensors["pm10"] = {"sensor_id": sensor_id, "units": "ug/m3"}
+            name = loc.get("name", "Unknown Station")
+            coords = loc.get("coordinates") or {}
+            lat = coords.get("latitude")
+            lon = coords.get("longitude")
 
-        # Require at least one PM parameter
-        if not pm_sensors:
-            continue
+            if lat is None or lon is None:
+                continue
 
-        # Check recency if required and not running in offline mode
-        dt_last = loc.get("datetimeLast", {})
-        last_utc_str = dt_last.get("utc") if isinstance(dt_last, dict) else None
-
-        if max_age_hours > 0 and not client.offline and last_utc_str:
-            try:
-                last_dt = datetime.fromisoformat(last_utc_str.replace("Z", "+00:00"))
-                age_hours = (now_utc - last_dt).total_seconds() / 3600.0
-                if age_hours > max_age_hours:
+            # Extract PM sensors
+            pm_sensors: Dict[str, Dict[str, str]] = {}
+            for sensor in loc.get("sensors", []):
+                if sensor.get("id") is None:
                     continue
-            except (ValueError, TypeError):
-                pass
+                sensor_name = (sensor.get("name") or "").lower()
+                param_obj = sensor.get("parameter") or {}
+                param_name = (param_obj.get("name") or sensor_name).lower()
+                sensor_id = str(sensor.get("id"))
 
-        discovered.append(
-            {
-                "station_id": loc_id,
-                "name": name,
-                "latitude": float(lat),
-                "longitude": float(lon),
-                "last_active_utc": last_utc_str or now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
-                "sensors": pm_sensors,
-            }
-        )
+                if "pm25" in param_name or param_name == "pm2.5":
+                    pm_sensors["pm25"] = {"sensor_id": sensor_id, "units": "ug/m3"}
+                elif "pm10" in param_name:
+                    pm_sensors["pm10"] = {"sensor_id": sensor_id, "units": "ug/m3"}
+
+            # Require at least one PM parameter
+            if not pm_sensors:
+                continue
+
+            # Check recency if required and not running in offline mode
+            dt_last = loc.get("datetimeLast", {})
+            last_utc_str = dt_last.get("utc") if isinstance(dt_last, dict) else None
+
+            if max_age_hours > 0 and not client.offline and last_utc_str:
+                try:
+                    last_dt = datetime.fromisoformat(last_utc_str.replace("Z", "+00:00"))
+                    age_hours = (now_utc - last_dt).total_seconds() / 3600.0
+                    if age_hours > max_age_hours:
+                        continue
+                except (ValueError, TypeError):
+                    pass
+
+            discovered.append(
+                {
+                    "station_id": loc_id,
+                    "name": name,
+                    "latitude": float(lat),
+                    "longitude": float(lon),
+                    "last_active_utc": last_utc_str or now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "sensors": pm_sensors,
+                }
+            )
+
+        if client.offline or len(raw_locations) < 100:
+            break
+        page += 1
 
     logger.info(f"Discovered {len(discovered)} active stations with PM sensors")
 

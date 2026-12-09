@@ -55,3 +55,35 @@ def test_discover_stations_filter_missing_pm():
     assert len(stations) == 1
     assert stations[0]["station_id"] == "101"
     assert "pm25" in stations[0]["sensors"]
+
+
+def test_discover_stations_paginates_when_page_full():
+    mock_client = mock.MagicMock(spec=OpenAQClient)
+    mock_client.offline = False
+
+    page1 = {
+        "results": [
+            {
+                "id": 2000 + i,
+                "name": f"Station {i}",
+                "coordinates": {"latitude": 12.95, "longitude": 77.60},
+                "sensors": [{"id": 5000 + i, "parameter": {"name": "pm25"}}],
+            }
+            for i in range(100)
+        ]
+    }
+    page2 = {
+        "results": [
+            {
+                "id": 2100,
+                "name": "Whitefield Outer Station",
+                "coordinates": {"latitude": 12.97, "longitude": 77.75},
+                "sensors": [{"id": 5100, "parameter": {"name": "pm10"}}],
+            }
+        ]
+    }
+    mock_client.get_locations.side_effect = [page1, page2]
+
+    stations = discover_stations(mock_client, output_file=None)
+    assert len(stations) == 101
+    assert stations[-1]["name"] == "Whitefield Outer Station"
