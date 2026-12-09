@@ -721,7 +721,13 @@ export function BengaluruMap({
           </div>
           <div className="inspector-foot">
             <span>Freshness: {selectedStation.freshness_status}</span>
-            <span>Valid hours: {selectedIndex?.valid_hours ?? 0}/24</span>
+            <span>
+              {selectedIndex?.aqi_value !== null && selectedIndex?.aqi_value !== undefined
+                ? `Valid hours: ${selectedIndex.valid_hours ?? 24}/24`
+                : selectedIndex?.suppression_reason === 'INSUFFICIENT_VALID_HOURS'
+                  ? 'Under 16 valid hours'
+                  : 'No PM readings in 24h'}
+            </span>
           </div>
         </div>
       )}
