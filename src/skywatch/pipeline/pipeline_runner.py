@@ -57,6 +57,64 @@ class PipelineRunSummary:
         return asdict(self)
 
 
+def _csv_has_data_rows(csv_path: Path) -> bool:
+    """Return True if CSV file contains at least one data row beyond the header."""
+    try:
+        with open(csv_path, "r", encoding="utf-8", errors="ignore") as f:
+            seen_lines = 0
+            for line in f:
+                if line.strip():
+                    seen_lines += 1
+                    if seen_lines >= 2:
+                        return True
+    except OSError:
+        return False
+    return False
+
+
+def _resolve_air_quality_input(
+    norm_path: Path,
+    sample_air_input: Optional[Union[str, Path]],
+    stage1_details: Dict[str, Any],
+) -> Union[Path, str]:
+    """Resolve Pig INPUT so empty incremental runs do not wipe accumulated observations."""
+    if sample_air_input and Path(sample_air_input).is_file():
+        return Path(sample_air_input)
+
+    air_norm_dir = norm_path / "air_quality"
+    if air_norm_dir.is_dir():
+        partition_csvs = sorted(air_norm_dir.glob("ingest_dt=*/*.csv"))
+        if any(_csv_has_data_rows(p) for p in partition_csvs):
+            return str(air_norm_dir / "ingest_dt=*" / "*.csv")
+
+        all_csvs = sorted(
+            air_norm_dir.glob("**/*.csv"),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        non_empty = [p for p in all_csvs if _csv_has_data_rows(p)]
+        if non_empty:
+            return str(air_norm_dir)
+
+    if stage1_details.get("air_quality_csv") and Path(stage1_details["air_quality_csv"]).is_file():
+        return Path(stage1_details["air_quality_csv"])
+
+    if air_norm_dir.is_dir():
+        candidates = sorted(
+            air_norm_dir.glob("**/*.csv"),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        if candidates:
+            return candidates[0]
+
+    fixture_air = Path("tests/fixtures/sample_air_quality.csv")
+    if fixture_air.is_file():
+        return fixture_air
+
+    raise FileNotFoundError("No input air quality CSV data found for Pig ETL.")
+
+
 def run_pipeline(
     profile_name: Optional[str] = None,
     offline: bool = False,
@@ -142,7 +200,12 @@ def run_pipeline(
                 )
                 collect_summary = orchestrator.run_incremental_collection(run_id=active_run_id)
                 stage1_records_in = collect_summary.get("stations_polled", 0)
-                stage1_records_out = collect_summary.get("total_records_ingested", 0)
+                stage1_records_out = collect_summary.get("total_records_ingested")
+                if stage1_records_out is None:
+                    stage1_records_out = (
+                        collect_summary.get("air_quality_records", 0)
+                        + collect_summary.get("weather_records", 0)
+                    )
                 stage1_details = collect_summary
                 stage1_success = True
 
@@ -191,30 +254,9 @@ def run_pipeline(
 
         try:
             logger.info("[STAGE 2/4] Starting Apache Pig Data Cleansing...")
-            # Resolve Pig input file: prefer newly ingested live file, else newest normalized CSV
-            pig_input: Optional[Path] = None
-            if sample_air_input and Path(sample_air_input).is_file():
-                pig_input = Path(sample_air_input)
-            elif stage1_details.get("air_quality_csv") and Path(stage1_details["air_quality_csv"]).is_file():
-                pig_input = Path(stage1_details["air_quality_csv"])
-            else:
-                air_norm_dir = norm_path / "air_quality"
-                if air_norm_dir.is_dir():
-                    candidates = sorted(
-                        air_norm_dir.glob("**/*.csv"),
-                        key=lambda p: p.stat().st_mtime,
-                        reverse=True,
-                    )
-                    if candidates:
-                        pig_input = candidates[0]
-
-            if pig_input is None:
-                # Fallback to test fixture if available
-                fixture_air = Path("tests/fixtures/sample_air_quality.csv")
-                if fixture_air.is_file():
-                    pig_input = fixture_air
-                else:
-                    raise FileNotFoundError("No input air quality CSV data found for Pig ETL.")
+            # Resolve Pig input across accumulated normalized partitions so empty
+            # or narrow incremental deltas do not erase the 24h CPCB rolling window.
+            pig_input = _resolve_air_quality_input(norm_path, sample_air_input, stage1_details)
 
             clean_path.parent.mkdir(parents=True, exist_ok=True)
             pig_result = run_pig_script(

@@ -141,6 +141,20 @@ def _attach_sidecar(
     return None
 
 
+def _collect_dir_files(directory: Path) -> List[Path]:
+    """Collect non-hidden, non-metadata files under a directory (recursing if partitioned)."""
+    direct = [
+        p for p in sorted(directory.iterdir())
+        if p.is_file() and not p.name.startswith((".", "_"))
+    ]
+    if direct:
+        return direct
+    return [
+        p for p in sorted(directory.rglob("*"))
+        if p.is_file() and not p.name.startswith((".", "_"))
+    ]
+
+
 def _resolve_input_files(input_param: str) -> List[Path]:
     """Resolve input path, directory, or pattern to an ordered list of concrete files."""
     input_path = Path(input_param)
@@ -148,23 +162,18 @@ def _resolve_input_files(input_param: str) -> List[Path]:
         return [input_path]
 
     if input_path.is_dir():
-        files: List[Path] = []
-        for p in sorted(input_path.iterdir()):
-            if p.is_file() and not p.name.startswith((".", "_")):
-                files.append(p)
+        files = _collect_dir_files(input_path)
         if files:
             return files
 
     # Fallback to glob expansion supporting file and directory matches
     expanded: List[Path] = []
-    for p in sorted(glob.glob(input_param)):
+    for p in sorted(glob.glob(input_param, recursive=True)):
         pp = Path(p)
         if pp.is_file() and not pp.name.startswith((".", "_")):
             expanded.append(pp)
         elif pp.is_dir():
-            for sub in sorted(pp.iterdir()):
-                if sub.is_file() and not sub.name.startswith((".", "_")):
-                    expanded.append(sub)
+            expanded.extend(_collect_dir_files(pp))
     if expanded:
         return expanded
 

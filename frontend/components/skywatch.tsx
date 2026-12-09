@@ -554,12 +554,23 @@ function Stations({
   }, [indexes])
 
   const filtered = useMemo(() => {
-    return stations.filter(
-      (s) =>
-        s.name.toLowerCase().includes(search.toLowerCase()) &&
-        (filter === 'all' || s.freshness_status.toLowerCase() === filter.toLowerCase())
-    )
-  }, [stations, search, filter])
+    const freshnessRank: Record<string, number> = { fresh: 0, stale: 1, offline: 2 }
+    return stations
+      .filter(
+        (s) =>
+          s.name.toLowerCase().includes(search.toLowerCase()) &&
+          (filter === 'all' || s.freshness_status.toLowerCase() === filter.toLowerCase())
+      )
+      .sort((a, b) => {
+        const fa = freshnessRank[a.freshness_status.toLowerCase()] ?? 3
+        const fb = freshnessRank[b.freshness_status.toLowerCase()] ?? 3
+        if (fa !== fb) return fa - fb
+        const ia = latestByStation.get(a.id || a.station_id)?.aqi_value ?? null
+        const ib = latestByStation.get(b.id || b.station_id)?.aqi_value ?? null
+        if ((ia !== null) !== (ib !== null)) return ia !== null ? -1 : 1
+        return a.name.localeCompare(b.name)
+      })
+  }, [stations, search, filter, latestByStation])
 
   return (
     <div className="station-layout">
