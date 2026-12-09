@@ -20,6 +20,7 @@ export const stationSchema = z.object({
   name: z.string(),
   latitude: z.number(),
   longitude: z.number(),
+  status: z.string().optional(),
   parameters: z.array(z.string()).optional().default(['PM2.5', 'PM10']),
   last_measurement_time_utc: utc.nullable().optional(),
   freshness_status: z.string().transform(v => {

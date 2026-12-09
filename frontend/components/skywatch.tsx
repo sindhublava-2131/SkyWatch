@@ -125,24 +125,66 @@ function Panel({
   )
 }
 
+const formatTimeLabel = (isoStr: string | null | undefined, utc: boolean): string => {
+  if (!isoStr) return utc ? '--:-- UTC' : '--:-- IST'
+  const dt = new Date(isoStr)
+  if (Number.isNaN(dt.getTime())) {
+    const raw = isoStr.length >= 16 ? isoStr.slice(11, 16) : isoStr
+    return `${raw} ${utc ? 'UTC' : 'IST'}`
+  }
+  const formatted = new Intl.DateTimeFormat('en-GB', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+    timeZone: utc ? 'UTC' : 'Asia/Kolkata',
+  }).format(dt)
+  return `${formatted} ${utc ? 'UTC' : 'IST'}`
+}
+
+const formatDateLabel = (isoStr: string | null | undefined, utc: boolean): string => {
+  if (!isoStr) return 'N/A'
+  const dt = new Date(isoStr)
+  if (Number.isNaN(dt.getTime())) return isoStr.slice(0, 10)
+  return new Intl.DateTimeFormat('en-CA', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    timeZone: utc ? 'UTC' : 'Asia/Kolkata',
+  }).format(dt)
+}
+
+const formatHourBucket = (hUtc: number, utc: boolean, istRange?: string, istLabel?: string): string => {
+  if (utc) {
+    const hh = String(hUtc).padStart(2, '0')
+    return `${hh}:00 UTC`
+  }
+  if (istLabel) return istLabel
+  if (istRange) return istRange.split(' - ')[0] + ' IST'
+  const startMin = (hUtc * 60 + 330) % 1440
+  return `${String(Math.floor(startMin / 60)).padStart(2, '0')}:${String(startMin % 60).padStart(2, '0')} IST`
+}
+
 function AppShell({
   meta,
+  utc,
+  setUtc,
+  updatedAt,
   refresh,
   children,
 }: {
   meta: Meta
+  utc: boolean
+  setUtc: (v: boolean) => void
+  updatedAt: string
   refresh: () => void
   children: React.ReactNode
 }) {
   const path = usePathname()
-  const [utc, setUtc] = useState(false)
   const [theme, setTheme] = useState('system')
-  const [updated, setUpdated] = useState('12:41:07')
   const [menu, setMenu] = useState(false)
   const title = nav.find((n) => n[0] === path)?.[1] ?? 'Overview'
 
   const handleRefresh = () => {
-    setUpdated(new Date().toLocaleTimeString('en-IN', { hour12: false }))
     refresh()
   }
 
@@ -201,7 +243,7 @@ function AppShell({
           <h1>{title}</h1>
           <div className="latest">
             <span>Pipeline: {meta.engine}</span>
-            <Mono>{meta.generated_at_utc ? `${meta.generated_at_utc.slice(11, 16)} UTC` : 'Live'}</Mono>
+            <Mono>{meta.generated_at_utc ? formatTimeLabel(meta.generated_at_utc, utc) : 'Live'}</Mono>
           </div>
           <div className="zone" aria-label="Timezone">
             <button className={!utc ? 'selected' : ''} onClick={() => setUtc(false)}>
@@ -218,7 +260,7 @@ function AppShell({
           >
             <RefreshCw size={16} />
           </button>
-          <Mono className="updated">Updated {updated}</Mono>
+          <Mono className="updated">Updated {updatedAt}</Mono>
         </header>
         {menu && (
           <div className="mobile-nav">
@@ -256,6 +298,7 @@ function Overview({
   alerts,
   hourly,
   stats,
+  utc,
 }: {
   meta: Meta
   stations: Station[]
@@ -263,18 +306,30 @@ function Overview({
   alerts: Alert[]
   hourly: HourlyTrend[]
   stats: StationStat[]
+  utc: boolean
 }) {
   const [mounted, setMounted] = useState(false)
   useEffect(() => {
     setMounted(true)
   }, [])
 
-  const reporting = stations.filter((s) => s.freshness_status === 'fresh').length
-  const staleOrOffline = stations.filter((s) => s.freshness_status !== 'fresh').length
-  const validIndexes = indexes.filter((i) => i.aqi_value !== null)
+  const latestIndexes = useMemo(() => {
+    const byStation = new Map<string, AirIndex>()
+    for (const item of indexes) {
+      const prev = byStation.get(item.station_id)
+      if (!prev || item.window_end_utc > prev.window_end_utc) {
+        byStation.set(item.station_id, item)
+      }
+    }
+    return Array.from(byStation.values())
+  }, [indexes])
+
+  const reporting = stations.filter((s) => s.freshness_status.toLowerCase() === 'fresh').length
+  const staleOrOffline = stations.filter((s) => s.freshness_status.toLowerCase() !== 'fresh').length
+  const validIndexes = latestIndexes.filter((i) => i.aqi_value !== null)
   const highest = validIndexes.length
     ? validIndexes.reduce((a, b) => ((b.aqi_value ?? -1) > (a.aqi_value ?? -1) ? b : a), validIndexes[0])
-    : indexes[0] ?? {
+    : latestIndexes[0] ?? {
         station_name: 'No active stations',
         aqi_value: null,
         aqi_category: null,
@@ -286,22 +341,42 @@ function Overview({
     if (pm25Stats.length) {
       return (pm25Stats.reduce((acc, s) => acc + s.average_value, 0) / pm25Stats.length).toFixed(1)
     }
-    const withPm25 = indexes.filter((i) => i.pm25_24h_avg !== null && i.pm25_24h_avg !== undefined)
+    const withPm25 = latestIndexes.filter((i) => i.pm25_24h_avg !== null && i.pm25_24h_avg !== undefined)
     return withPm25.length
       ? (withPm25.reduce((acc, i) => acc + (i.pm25_24h_avg ?? 0), 0) / withPm25.length).toFixed(1)
-      : '31.4'
-  }, [stats, indexes])
+      : '0.0'
+  }, [stats, latestIndexes])
 
   const pm10Avg = useMemo(() => {
     const pm10Stats = stats.filter((s) => s.parameter.toLowerCase() === 'pm10')
     if (pm10Stats.length) {
       return (pm10Stats.reduce((acc, s) => acc + s.average_value, 0) / pm10Stats.length).toFixed(1)
     }
-    const withPm10 = indexes.filter((i) => i.pm10_24h_avg !== null && i.pm10_24h_avg !== undefined)
+    const withPm10 = latestIndexes.filter((i) => i.pm10_24h_avg !== null && i.pm10_24h_avg !== undefined)
     return withPm10.length
       ? (withPm10.reduce((acc, i) => acc + (i.pm10_24h_avg ?? 0), 0) / withPm10.length).toFixed(1)
-      : '82.6'
-  }, [stats, indexes])
+      : '0.0'
+  }, [stats, latestIndexes])
+
+  const diurnalChartData = useMemo(() => {
+    const pm25Rows = hourly.filter((h) => h.parameter.toLowerCase() === 'pm25')
+    const source = pm25Rows.length ? pm25Rows : hourly
+    const byHour = new Map<number, { sum: number; count: number; istLabel?: string; istRange?: string }>()
+    for (const r of source) {
+      const h = r.hour_of_day_utc ?? r.hour_of_day
+      const cur = byHour.get(h) ?? { sum: 0, count: 0, istLabel: r.ist_label, istRange: r.ist_time_range }
+      cur.sum += r.average_value
+      cur.count += 1
+      byHour.set(h, cur)
+    }
+    return Array.from(byHour.entries())
+      .sort((a, b) => a[0] - b[0])
+      .map(([hUtc, agg]) => ({
+        hour_of_day: hUtc,
+        axisLabel: formatHourBucket(hUtc, utc, agg.istRange, agg.istLabel),
+        average_value: Number((agg.sum / agg.count).toFixed(1)),
+      }))
+  }, [hourly, utc])
 
   return (
     <>
@@ -352,7 +427,7 @@ function Overview({
             Latest rolling 24-hour index by reporting station. Category and numeric values are shown together.
           </p>
           <div className="ranking">
-            {indexes
+            {latestIndexes
               .filter((i) => i.aqi_value !== null)
               .sort((a, b) => (b.aqi_value ?? 0) - (a.aqi_value ?? 0))
               .map((i) => (
@@ -372,7 +447,7 @@ function Overview({
               ))}
           </div>
           <div className="suppressed">
-            {indexes
+            {latestIndexes
               .filter((i) => i.suppression_reason)
               .map((i) => (
                 <div key={i.station_id}>
@@ -407,24 +482,24 @@ function Overview({
                   <span>{a.message}</span>
                 </div>
                 <time>
-                  <Mono>{a.timestamp_utc ? a.timestamp_utc.slice(11, 16) : '12:00'} UTC</Mono>
+                  <Mono>{formatTimeLabel(a.timestamp_utc, utc)}</Mono>
                 </time>
               </div>
             ))}
           </div>
         </Panel>
       </div>
-      <Panel title="Typical day, citywide PM2.5" aside={<span className="tiny">µg/m³ · HOURLY AVERAGE</span>}>
+      <Panel title="Typical day, citywide PM2.5" aside={<span className="tiny">µg/m³ · HOURLY AVERAGE ({utc ? 'UTC' : 'IST'})</span>}>
         <p className="caption">
-          Diurnal hourly average across reporting stations with Indian Standard Time mapping; morning traffic peak highlighted.
+          Diurnal hourly average across reporting stations ({utc ? 'Coordinated Universal Time' : 'Indian Standard Time'}); morning peak highlighted.
         </p>
         <figure className="chart">
           {mounted ? (
             <ResponsiveContainer width="100%" height={220}>
-              <AreaChart data={hourly} margin={{ top: 12, right: 12, left: 0, bottom: 0 }}>
+              <AreaChart data={diurnalChartData} margin={{ top: 12, right: 12, left: 0, bottom: 0 }}>
                 <CartesianGrid vertical={false} stroke="var(--border)" strokeDasharray="3 4" />
                 <XAxis
-                  dataKey="ist_label"
+                  dataKey="axisLabel"
                   tick={{ fontSize: 11, fill: 'var(--muted-text)', fontFamily: 'var(--font-mono)' }}
                   axisLine={false}
                   tickLine={false}
@@ -448,7 +523,7 @@ function Overview({
           ) : (
             <div style={{ height: 220 }} />
           )}
-          <figcaption>Hourly PM2.5 average across the city; morning peak corresponds to 08:30 - 09:30 IST.</figcaption>
+          <figcaption>Hourly PM2.5 average across the city; morning peak corresponds to {utc ? '03:00 - 04:00 UTC' : '08:30 - 09:30 IST'}.</figcaption>
         </figure>
       </Panel>
     </>
@@ -480,11 +555,14 @@ function Stations({
         <div className="map-canvas">
           <div className="map-grid" />
           {filtered.map((s) => {
-            const idx = indexes.find((x) => x.station_id === s.id || x.station_id === s.station_id)
+            const matching = indexes.filter((x) => x.station_id === s.id || x.station_id === s.station_id)
+            const idx = matching.length
+              ? matching.reduce((a, b) => (b.window_end_utc > a.window_end_utc ? b : a), matching[0])
+              : undefined
             const aqiVal = idx?.aqi_value ?? null
             const category = idx?.aqi_category ?? 'Good'
-            const lonMin = 77.45, lonMax = 77.75
-            const latMin = 12.83, latMax = 13.12
+            const lonMin = 77.30, lonMax = 77.90
+            const latMin = 12.65, latMax = 13.30
             const leftPct = Math.min(92, Math.max(8, ((s.longitude - lonMin) / (lonMax - lonMin)) * 100))
             const topPct = Math.min(90, Math.max(10, (1 - (s.latitude - latMin) / (latMax - latMin)) * 100))
             return (
@@ -571,6 +649,7 @@ function Analytics({
   stats,
   daily,
   correlations,
+  utc,
 }: {
   stations: Station[]
   indexes: AirIndex[]
@@ -578,6 +657,7 @@ function Analytics({
   stats: StationStat[]
   daily: DailyTrend[]
   correlations: WeatherCorrelation[]
+  utc: boolean
 }) {
   const [mounted, setMounted] = useState(false)
   useEffect(() => {
@@ -585,45 +665,64 @@ function Analytics({
   }, [])
 
   const [parameter, setParameter] = useState<'pm25' | 'pm10'>('pm25')
+  const [selectedStation, setSelectedStation] = useState<string>('all')
+
   const chartData = useMemo(() => {
-    return hourly.map((d) => ({
-      ...d,
-      hour: d.ist_time_range || `${String((d.hour_of_day + 5) % 24).padStart(2, '0')}:30 IST`,
-    }))
-  }, [hourly])
+    const rows = hourly.filter(
+      (d) =>
+        d.parameter.toLowerCase() === parameter.toLowerCase() &&
+        (selectedStation === 'all' || d.station_id === selectedStation)
+    )
+    const byHour = new Map<number, { sum: number; count: number; istRange?: string; istLabel?: string }>()
+    for (const d of rows) {
+      const h = d.hour_of_day_utc ?? d.hour_of_day
+      const cur = byHour.get(h) ?? { sum: 0, count: 0, istRange: d.ist_time_range, istLabel: d.ist_label }
+      cur.sum += d.average_value
+      cur.count += 1
+      byHour.set(h, cur)
+    }
+    return Array.from(byHour.entries())
+      .sort((a, b) => a[0] - b[0])
+      .map(([hUtc, agg]) => ({
+        hour_of_day: hUtc,
+        hour: formatHourBucket(hUtc, utc, agg.istRange, agg.istLabel),
+        average_value: Number((agg.sum / agg.count).toFixed(1)),
+      }))
+  }, [hourly, parameter, selectedStation, utc])
 
   const filteredStats = useMemo(() => {
-    const list = stats.filter((s) => s.parameter.toLowerCase() === parameter.toLowerCase())
+    const list = stats.filter(
+      (s) =>
+        s.parameter.toLowerCase() === parameter.toLowerCase() &&
+        (selectedStation === 'all' || s.station_id === selectedStation)
+    )
     if (list.length) return list
-    return indexes.map((i, n) => ({
-      station_id: i.station_id,
-      station_name: i.station_name,
-      parameter,
-      reading_count: i.valid_hours ?? 24,
-      average_value: (parameter === 'pm25' ? i.pm25_24h_avg : i.pm10_24h_avg) ?? 0,
-      minimum_value: Math.max(0, ((parameter === 'pm25' ? i.pm25_24h_avg : i.pm10_24h_avg) ?? 0) * 0.7),
-      maximum_value: ((parameter === 'pm25' ? i.pm25_24h_avg : i.pm10_24h_avg) ?? 0) * 1.35,
-      pollution_rank: n + 1,
-      generated_at_utc: i.window_end_utc,
-    }))
-  }, [stats, parameter, indexes])
+    return []
+  }, [stats, parameter, selectedStation])
 
   const weekDays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
   const weekShort = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
   const dailyData = useMemo(() => {
-    const filtered = daily.filter((d) => d.parameter.toLowerCase() === parameter.toLowerCase())
-    const maxVal = Math.max(...filtered.map((d) => d.average_value), 50)
+    const filtered = daily.filter(
+      (d) =>
+        d.parameter.toLowerCase() === parameter.toLowerCase() &&
+        (selectedStation === 'all' || d.station_id === selectedStation)
+    )
+    const dayMeans = weekDays.map((fullDay) => {
+      const matches = filtered.filter((d) => d.day_of_week.toLowerCase() === fullDay.toLowerCase())
+      return matches.length ? matches.reduce((s, d) => s + d.average_value, 0) / matches.length : 0
+    })
+    const maxVal = Math.max(...dayMeans, 50)
     return weekDays.map((fullDay, idx) => {
-      const match = filtered.find((d) => d.day_of_week.toLowerCase() === fullDay.toLowerCase())
-      const avg = match ? match.average_value : 30 + idx * 4
-      const pct = Math.min(100, Math.max(15, Math.round((avg / maxVal) * 85)))
+      const avg = dayMeans[idx]
+      const pct = avg > 0 ? Math.min(100, Math.max(15, Math.round((avg / maxVal) * 85))) : 8
       return {
         day: weekShort[idx],
         avg: avg.toFixed(1),
         height: `${pct}%`,
       }
     })
-  }, [daily, parameter])
+  }, [daily, parameter, selectedStation])
 
   const friendlyNames: Record<string, string> = {
     temperature_c: 'Temperature (2m)',
@@ -632,7 +731,11 @@ function Analytics({
     precipitation_mm: 'Precipitation',
   }
   const correlationList = useMemo(() => {
-    const filtered = correlations.filter((c) => c.pollutant.toLowerCase() === parameter.toLowerCase())
+    const filtered = correlations.filter(
+      (c) =>
+        c.pollutant.toLowerCase() === parameter.toLowerCase() &&
+        (selectedStation === 'all' || c.station_id === selectedStation)
+    )
     if (filtered.length) {
       const seen = new Set<string>()
       const list: WeatherCorrelation[] = []
@@ -648,23 +751,20 @@ function Analytics({
         sample: `sample_count ${c.sample_count} (${c.confidence_tier})`,
       }))
     }
-    return [
-      { label: 'Temperature (2m)', r: '+0.284', sample: 'sample_count 168 (High)' },
-      { label: 'Relative humidity (2m)', r: '-0.412', sample: 'sample_count 168 (High)' },
-      { label: 'Wind speed (10m)', r: '-0.193', sample: 'sample_count 160 (Moderate)' },
-      { label: 'Precipitation', r: '-0.068', sample: 'sample_count 142 (Low)' },
-    ]
-  }, [correlations, parameter])
+    return []
+  }, [correlations, parameter, selectedStation])
 
   return (
     <>
       <div className="filter-bar">
         <label>
           Station
-          <select>
-            <option>All stations (citywide average)</option>
+          <select value={selectedStation} onChange={(e) => setSelectedStation(e.target.value)}>
+            <option value="all">All stations (citywide average)</option>
             {stations.map((s) => (
-              <option key={s.id || s.station_id}>{s.name}</option>
+              <option key={s.id || s.station_id} value={s.station_id}>
+                {s.name}
+              </option>
             ))}
           </select>
         </label>
@@ -724,7 +824,7 @@ function Analytics({
         </Panel>
         <Panel title="Diurnal traffic profile by hour">
           <p className="caption">
-            Hourly buckets mapped to Indian Standard Time (IST). Peak emissions coincide with traffic hours (08:30 - 09:30 IST).
+            Hourly buckets mapped to {utc ? 'Coordinated Universal Time (UTC)' : 'Indian Standard Time (IST)'}. Peak emissions coincide with traffic hours ({utc ? '03:00 - 04:00 UTC' : '08:30 - 09:30 IST'}).
           </p>
           <figure className="chart">
             {mounted ? (
@@ -798,10 +898,12 @@ function Alerts({
   meta,
   alerts,
   quality,
+  utc,
 }: {
   meta: Meta
   alerts: Alert[]
   quality: QualityReport[]
+  utc: boolean
 }) {
   const [filterType, setFilterType] = useState('All')
   const [severityFilter, setSeverityFilter] = useState('All')
@@ -863,7 +965,7 @@ function Alerts({
                 filteredAlerts.map((a) => (
                   <tr key={a.alert_id}>
                     <td>
-                      <Mono>{a.timestamp_utc ? a.timestamp_utc.slice(11, 16) : '12:00'} UTC</Mono>
+                      <Mono>{formatTimeLabel(a.timestamp_utc, utc)}</Mono>
                     </td>
                     <td>{a.station_name}</td>
                     <td>{a.alert_type}</td>
@@ -931,7 +1033,7 @@ function Alerts({
             <div className="dataset" key={x}>
               <strong>{x}</strong>
               <span>
-                Last generated · <Mono>{meta.generated_at_utc ? meta.generated_at_utc.slice(0, 10) : '2026-11-24'}</Mono>
+                Last generated · <Mono>{formatDateLabel(meta.generated_at_utc, utc)}</Mono>
               </span>
               <button
                 onClick={async () => {
@@ -1045,8 +1147,8 @@ function Methodology({ meta }: { meta: Meta }) {
                     ['Severe', '250+', '430+', '401–500'],
                   ].map((r) => (
                     <tr key={r[0]}>
-                      {r.map((c) => (
-                        <td key={c}>{c}</td>
+                      {r.map((c, cIdx) => (
+                        <td key={`${r[0]}-${cIdx}`}>{c}</td>
                       ))}
                     </tr>
                   ))}
@@ -1080,6 +1182,8 @@ function Methodology({ meta }: { meta: Meta }) {
 
 export default function SkyWatch() {
   const path = usePathname()
+  const [utc, setUtc] = useState(false)
+  const [updatedAt, setUpdatedAt] = useState('--:--:--')
   const [meta, setMeta] = useState<Meta>(defaultMeta)
   const [stations, setStations] = useState<Station[]>(defaultStations)
   const [indexes, setIndexes] = useState<AirIndex[]>(defaultIndexes)
@@ -1089,6 +1193,15 @@ export default function SkyWatch() {
   const [daily, setDaily] = useState<DailyTrend[]>(defaultDaily)
   const [correlations, setCorrelations] = useState<WeatherCorrelation[]>(defaultCorrelations)
   const [quality, setQuality] = useState<QualityReport[]>(defaultQuality)
+
+  const formatClock = (isUtc: boolean) =>
+    new Intl.DateTimeFormat('en-GB', {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+      timeZone: isUtc ? 'UTC' : 'Asia/Kolkata',
+    }).format(new Date())
 
   const loadData = async () => {
     try {
@@ -1112,10 +1225,15 @@ export default function SkyWatch() {
       setDaily(dl)
       setCorrelations(cr)
       setQuality(ql)
+      setUpdatedAt(formatClock(utc))
     } catch (e) {
       console.warn('Could not load live backend data, remaining on default fixtures.', e)
     }
   }
+
+  useEffect(() => {
+    setUpdatedAt(formatClock(utc))
+  }, [utc])
 
   useEffect(() => {
     loadData()
@@ -1132,10 +1250,11 @@ export default function SkyWatch() {
           stats={stats}
           daily={daily}
           correlations={correlations}
+          utc={utc}
         />
       )
     }
-    if (path === '/alerts') return <Alerts meta={meta} alerts={alerts} quality={quality} />
+    if (path === '/alerts') return <Alerts meta={meta} alerts={alerts} quality={quality} utc={utc} />
     if (path === '/methodology') return <Methodology meta={meta} />
     return (
       <Overview
@@ -1145,12 +1264,13 @@ export default function SkyWatch() {
         alerts={alerts}
         hourly={hourly}
         stats={stats}
+        utc={utc}
       />
     )
-  }, [path, meta, stations, indexes, alerts, hourly, stats, daily, correlations, quality])
+  }, [path, meta, stations, indexes, alerts, hourly, stats, daily, correlations, quality, utc])
 
   return (
-    <AppShell meta={meta} refresh={loadData}>
+    <AppShell meta={meta} utc={utc} setUtc={setUtc} updatedAt={updatedAt} refresh={loadData}>
       {view}
     </AppShell>
   )

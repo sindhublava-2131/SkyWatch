@@ -64,7 +64,15 @@ class IngestionOrchestrator:
         self.checkpoint_path = Path(checkpoint_path)
 
     def _ensure_stations(self) -> List[Dict[str, Any]]:
-        """Load stations from disk or run discovery if file does not exist."""
+        """Load stations from disk, refreshing from OpenAQ when running live with an API key."""
+        if not self.offline and getattr(self.openaq, "_api_key", None):
+            try:
+                refreshed = discover_stations(self.openaq, output_file=str(self.stations_path))
+                if refreshed:
+                    return refreshed
+            except Exception as exc:
+                logger.warning(f"Live station discovery failed: {exc}. Falling back to cached registry.")
+
         if self.stations_path.is_file():
             try:
                 with open(self.stations_path, "r", encoding="utf-8") as f:
