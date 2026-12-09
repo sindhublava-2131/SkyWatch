@@ -839,7 +839,7 @@ function Analytics({
                   <CartesianGrid vertical={false} stroke="var(--border)" strokeDasharray="3 4" />
                   <XAxis
                     dataKey="hour"
-                    interval={3}
+                    interval={5}
                     tick={{ fontSize: 10, fill: 'var(--muted-text)', fontFamily: 'var(--font-mono)' }}
                     axisLine={false}
                     tickLine={false}
@@ -849,7 +849,12 @@ function Analytics({
                     axisLine={false}
                     tickLine={false}
                   />
-                  <ReferenceLine y={60} stroke="#F28C2B" strokeDasharray="4 4" label="NAAQS 24 h limit" />
+                  <ReferenceLine
+                    y={60}
+                    stroke="#F28C2B"
+                    strokeDasharray="4 4"
+                    label={{ value: 'NAAQS 24h limit (60)', position: 'insideTopRight', fill: '#A76B00', fontSize: 10 }}
+                  />
                   <Tooltip />
                   <Bar
                     dataKey="average_value"
@@ -978,7 +983,7 @@ function Alerts({
                     <td>
                       <span className={`severity ${a.severity.toLowerCase()}`}>{a.severity}</span>
                     </td>
-                    <td>{a.message}</td>
+                    <td className="cell-wrap">{a.message}</td>
                     <td>
                       <Mono>{a.metric_value !== null && a.metric_value !== undefined ? a.metric_value : '—'}</Mono>
                     </td>
